@@ -18,9 +18,9 @@ const _p=V(),_n=V()
 export function card(g,c,ux,uy,w,h,seg,droop,shade,mir=0){let b=-1;for(let k=0;k<=seg;k++){const t=k/seg;const s0=g.p.length/3
   for(const s of[-1,1]){_p.copy(c).addScaledVector(uy,h*t).addScaledVector(ux,s*w*.5);_p.y-=droop*t*t;const col=shade(_p,_n,t);g.v(_p,_n,(mir?-s:s)*.5+.5,t,col)}
   if(b>=0)g.i.push(b,b+1,s0,s0,b+1,s0+1);b=s0}}
-function ellShade(c,r,lo=.4,gc=null,tone=1){return(p,n)=>{n.set((p.x-c.x)/r.x,(p.y-c.y)/r.y,(p.z-c.z)/r.z);const q=n.length();n.y+=.22;n.normalize();let a=lerp(lo,1,ss(.35,1.02,q))*lerp(.74,1.04,ss(-.9,.7,(p.y-c.y)/r.y))
-  if(gc){const dx=p.x-gc.x,dy=p.y-gc.y,dz=p.z-gc.z,l=Math.hypot(dx,dy,dz)||1;n.x=n.x*.5+dx/l*.6;n.y=n.y*.5+dy/l*.6;n.z=n.z*.5+dz/l*.6;n.normalize();a*=lerp(.68,1.06,ss(-.9,.8,dy/l))}
-  a*=tone;return[a,a,a*.97]}}
+function ellShade(c,r,lo=.4,gc=null,tone=1){return(p,n)=>{n.set((p.x-c.x)/r.x,(p.y-c.y)/r.y,(p.z-c.z)/r.z);const q=n.length();n.y+=.22;n.normalize();let a=lerp(lo,1,ss(.3,1.0,q))*lerp(.86,1.05,ss(-.9,.7,(p.y-c.y)/r.y))
+  if(gc){const dx=p.x-gc.x,dy=p.y-gc.y,dz=p.z-gc.z,l=Math.hypot(dx,dy,dz)||1;n.x=n.x*.5+dx/l*.6;n.y=n.y*.5+dy/l*.6;n.z=n.z*.5+dz/l*.6;n.normalize();a*=lerp(.76,1.08,ss(-.9,.8,dy/l))}
+  a*=tone;const w=ss(.55,1.05,q)*.07;return[a*(1+w),a*(1+w*.6),a*.95]}}
 const rv=R=>{const z=R()*2-1,a=R()*6.283,s=Math.sqrt(1-z*z);return V(Math.cos(a)*s,z,Math.sin(a)*s)}
 function limb(g,R,p,d,len,r,depth,o){const n=o.seg||3,pts=[],q=p.clone(),e=d.clone()
   for(let i=0;i<=n;i++){pts.push({p:q.clone(),r:lerp(r,r*.62,i/n)});if(i<n){e.addScaledVector(rv(R),o.wig).addScaledVector(UP,o.up).normalize();q.addScaledVector(e,len/n)}}
@@ -34,14 +34,19 @@ function leafCards(g,R,tips,per,rad,size,c,r,lo){for(const t of tips){const gc=t
 function trunkPts(R,H,r0,r1,n,wob,flare=.45){const a=[];for(let i=0;i<=n;i++){const t=i/n,y=t*t*.35*H+t*.65*H;const f=Math.exp(-y*2.6);a.push({p:V(i?(R()-.5)*wob:0,y-.15,i?(R()-.5)*wob:0),r:lerp(r0,r1,Math.pow(t,.8))*(1+flare*f),f:.13*f})}return a}
 const at=(pts,y)=>{for(let i=1;i<pts.length;i++)if(pts[i].p.y>=y){const a=pts[i-1],b=pts[i],t=(y-a.p.y)/(b.p.y-a.p.y);return a.p.clone().lerp(b.p,t)}return pts[pts.length-1].p.clone()}
 
-function firTree(){const R=rnd(101),T=new G,L=new G,H=11,tp=trunkPts(R,H,.2,.02,9,.07);tube(T,tp,9,[.55,.47,.42],2)
-  for(let y=.55;y<H-.15;){const t=y/H,n=t>.9?5:t>.6?7:8,a0=R()*6.28;for(let j=0;j<n;j++){const az=a0+j/n*6.283+(R()-.5)*.5,len=(2.75*Math.pow(1-t,.78)+.28)*(.78+R()*.42),e=lerp(.06,.75,t*t)+(R()-.5)*.18
-      const uy=V(Math.cos(az)*Math.cos(e),Math.sin(e),Math.sin(az)*Math.cos(e)),h=V(-Math.sin(az),0,Math.cos(az)),b=at(tp,y+(R()-.5)*.25),tone=.82+R()*.3
-      const sh=(p,nn,k)=>{const l=Math.hypot(p.x,p.z)||1;nn.set(p.x/l*.75,.62,p.z/l*.75).normalize();const a=lerp(.42,1,Math.pow(k,.7))*tone*lerp(.72,1,ss(0,.35,t));return[a*.98,a,a]}
-      for(const s of[-1,1]){const ux=h.clone().multiplyScalar(Math.cos(.42)).addScaledVector(UP,s*Math.sin(.42));card(L,b,ux,uy,len*.8,len,len>1.3?3:2,len*lerp(.3,.1,t),sh,R()<.5)}}
-    y+=lerp(.56,.32,t)}
-  for(let i=0;i<4;i++){const a=i*.785;card(L,V(0,H-1,0),V(Math.cos(a),0,Math.sin(a)),UP,.5,1.25,1,0,(p,n,k)=>{n.set(p.x*2,.8,p.z*2).normalize();return[.95,1,1]})}
-  return{T,L,H:H+.3,R:3.3}}
+// boulevard cedar (Cedrus): layered, nearly horizontal plates on visible limbs, drooping sprays, nodding leader, irregular outline
+function firTree(){const R=rnd(101),T=new G,L=new G,H=11.6,tp=trunkPts(R,H,.23,.02,9,.09);tube(T,tp,9,[.5,.45,.42],2)
+  let tier=0;for(let y=.95;y<H-.35;tier++){const t=y/H,n=t>.85?5:t>.6?6:7,a0=tier*2.4+R()*.5,gapy=lerp(.66,.36,t);for(let j=0;j<n;j++){const az=a0+j/n*6.283+(R()-.5)*.55,env=3.15*Math.pow(1-t,.8)*(t<.12?.82:1)+.34,len=env*(.66+R()*.5),e=lerp(.2,.62,t*t)+(R()-.5)*.14
+      const dir=V(Math.cos(az)*Math.cos(e),Math.sin(e),Math.sin(az)*Math.cos(e)),h=V(-Math.sin(az),0,Math.cos(az)),b=at(tp,y+(R()-.5)*.22),tone=.84+R()*.32,dr=len*lerp(.34,.12,t)
+      const sh=(p,nn)=>{const l=Math.hypot(p.x,p.z)||1,k=Math.min(1,l/(env*.95));nn.set(p.x/l*.7,.72,p.z/l*.7).normalize();const a=lerp(.5,1.04,Math.pow(k,.8))*tone*lerp(.84,1,ss(0,.3,t));return[a*1.02,a,a*.93]}
+      const P=k=>{const q=b.clone().addScaledVector(dir,len*k);q.y-=dr*k*k;return q}
+      if(len>1.5)tube(T,[{p:b.clone(),r:.045*(1.25-t)},{p:P(.45),r:.026},{p:P(.86),r:.008}],3,[.42,.37,.34])
+      for(const s of[-1,1]){const ux=h.clone().multiplyScalar(Math.cos(.36)).addScaledVector(UP,s*Math.sin(.36));card(L,b,ux,dir,len*.6,len*1.04,len>1.3?3:2,dr*1.08,sh,s<0)}
+      const ns=len>1.5?4:len>.9?2:0;for(let q=0;q<ns;q++){const s=q&1?1:-1,k=ns>2?(q<2?.3:.58):.42,l2=len*lerp(.56,.42,k)*(.85+R()*.35),uy=dir.clone().multiplyScalar(.72).addScaledVector(h,s*.78);uy.y-=.16+R()*.2;uy.normalize();const ux=V().crossVectors(uy,UP).normalize().addScaledVector(UP,(R()-.5)*1.1).normalize();card(L,P(k),ux,uy,l2*.72,l2,1,l2*.1,sh,R()<.5)}
+      if(len>1.1){const uy=V(dir.x*.35,-1,dir.z*.35).normalize(),d2=V(dir.x,-.25,dir.z).normalize();card(L,P(.62).addScaledVector(UP,.1),d2,uy,len*.62,.5+R()*.22,1,0,(p,nn)=>{const c=sh(p,nn);return[c[0]*.86,c[1]*.88,c[2]*.88]},R()<.5)}}
+    y+=gapy*(.82+R()*.36)}
+  for(let i=0;i<4;i++){const a=i*.785;card(L,V(0,H-1.05,0),V(Math.cos(a),0,Math.sin(a)),V(.12,1,.06).normalize(),.55,1.35,2,.16,(p,n)=>{n.set(p.x*2,.8,p.z*2).normalize();return[1.05,1.05,.95]})}
+  return{T,L,H:H+.35,R:3.6}}
 function pineTree(){const R=rnd(102),T=new G,L=new G,H=10.5,tp=trunkPts(R,H,.23,.05,8,.28);tube(T,tp,9,[.62,.5,.43],2);const c=V(0,7.1,0),r=V(3.1,4.2,3.1)
   for(let y=3.1;y<H;y+=lerp(.72,.45,y/H)){const t=(y-3.1)/(H-3.1),n=t>.85?4:6,a0=R()*6.28;for(let j=0;j<n;j++){const az=a0+j/n*6.283+(R()-.5)*.7,len=lerp(2.7,.6,Math.pow(t,1.4))*(t<.12?.75:1)*(.65+R()*.55),b=at(tp,y),pts=[];let q=b.clone(),e=V(Math.cos(az),.12+t*.5,Math.sin(az)).normalize()
       for(let k=0;k<=3;k++){pts.push({p:q.clone(),r:lerp(.055,.015,k/3)*(1.2-t*.5)});q.addScaledVector(e,len/3);e.y+=.12;e.normalize()}
@@ -67,7 +72,7 @@ function birchTree(){const R=rnd(104),T=new G,L=new G,H=10.5,tp=trunkPts(R,H,.16
   return{T,L,H:H+.6,R:3.3}}
 function poplarTree(){const R=rnd(105),T=new G,L=new G,H=17,tp=trunkPts(R,H-.8,.24,.03,9,.16);tube(T,tp,9,[.72,.68,.6],2);const c=V(0,9.4,0),r=V(1.65,8.2,1.65)
   for(let i=0;i<560;i++){const t=Math.pow(R(),.92),y=lerp(1.3,H-1.5,t),pr=1.35*Math.pow(Math.sin(Math.PI*Math.min(.98,.1+Math.pow(t,.85)*.88)),.55),az=R()*6.283,rr=pr*Math.pow(R(),.45),b=V(Math.cos(az)*rr,y,Math.sin(az)*rr),uy=V(Math.cos(az)*.32+(R()-.5)*.5,1,Math.sin(az)*.32+(R()-.5)*.5).normalize(),ux=V().crossVectors(uy,rv(R)).normalize(),s=.95+R()*.5,gt=.85+R()*.28
-    card(L,b.addScaledVector(uy,-.3),ux,uy,s,s*1.3,1,0,(p,n)=>{const l=Math.hypot(p.x,p.z)||1;n.set(p.x/l,.35,p.z/l).normalize();const a=lerp(.38,1,ss(.2,1.35,l/ (pr/1.2)))*gt*lerp(.8,1.02,t);return[a,a,a*.96]},R()<.5)}
+    card(L,b.addScaledVector(uy,-.3),ux,uy,s,s*1.3,1,0,(p,n)=>{const l=Math.hypot(p.x,p.z)||1;n.set(p.x/l,.35,p.z/l).normalize();const a=lerp(.52,1,ss(.2,1.3,l/ (pr/1.2)))*gt*lerp(.8,1.02,t);return[a,a,a*.96]},R()<.5)}
   for(let i=0;i<14;i++){const y=1.6+i*.8,az=i*2.4;tube(T,[{p:at(tp,y),r:.05},{p:at(tp,y).add(V(Math.cos(az)*.6,1.2,Math.sin(az)*.6)),r:.03},{p:at(tp,y).add(V(Math.cos(az)*.85,2.8,Math.sin(az)*.85)),r:.01}],4,[.62,.58,.5])}
   return{T,L,H:H+.3,R:2.4}}
 export const SPECIES=[['fir',firTree],['plane',planeTree],['birch',birchTree],['pine',pineTree],['poplar',poplarTree],['fruit',fruitTree]]

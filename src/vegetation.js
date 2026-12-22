@@ -21,10 +21,11 @@ vec3 transformed=vec3(position);
 }`
 const NORMAL=`float faceDirection=1.0;vec3 normal=normalize(vNormal);vec3 nonPerturbedNormal=normal;`
 // light leaking through leaves; reuses the already shadowed directional light left by lights_fragment_begin
+const IGN='float vegIgn(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}\n'
 const SSS=k=>`#include <lights_fragment_end>
 #if NUM_DIR_LIGHTS > 0
-{float w=clamp(.45-.55*dot(normal,directLight.direction),0.,1.);float f=pow(clamp(dot(-geometryViewDir,directLight.direction),0.,1.),5.);
- reflectedLight.directDiffuse+=directLight.color*diffuseColor.rgb*vec3(1.12,1.2,.45)*RECIPROCAL_PI*${F(k)}*(w*.55+f*1.5);}
+{float w=clamp(.5-.5*dot(normal,directLight.direction),0.,1.);float bk=clamp(dot(-geometryViewDir,directLight.direction),0.,1.);float f=bk*bk*bk*(.35+.65*bk*bk*bk);
+ reflectedLight.directDiffuse+=directLight.color*diffuseColor.rgb*vec3(1.12,1.2,.45)*RECIPROCAL_PI*${F(k)}*(w*.62+f*2.1);}
 #endif`
 
 export function create(ctx){
@@ -37,18 +38,20 @@ export function create(ctx){
   const safe=(f,...a)=>{try{return f(...a)}catch(e){console.warn('[vegetation]',e.message)}}
   const T=paintAll(),bark=(()=>{try{return ctx.tex('bark')}catch{return{}}})()
 
-  const patch=(m,key,sway,leaf,sss)=>{m.onBeforeCompile=s=>{s.uniforms.uTime=uniforms.uTime;s.vertexShader='uniform float uTime;\n'+s.vertexShader.replace('#include <begin_vertex>',WIND(sway,leaf))
-      if(sss)s.fragmentShader=s.fragmentShader.replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(sss))};m.customProgramCacheKey=()=>'veg_'+key+sway+'_'+leaf+'_'+sss;return m}
-  const leafMat=(map,sway,leaf,sss,at=.4)=>{const m=patch(new THREE.MeshStandardMaterial({map,alphaTest:at,side:THREE.DoubleSide,vertexColors:true,roughness:.72,metalness:0}),'leaf',sway,leaf,sss)
+  const uVL={value:new V3(0,0,1e4)}   // player x, z and the distance where 3D trees end
+  const patch=(m,key,sway,leaf,sss,lod=0)=>{m.onBeforeCompile=s=>{s.uniforms.uTime=uniforms.uTime;s.vertexShader='uniform float uTime;\n'+s.vertexShader.replace('#include <begin_vertex>',WIND(sway,leaf))
+      if(lod){s.uniforms.uVL=uVL;s.vertexShader='uniform vec3 uVL;varying float vLod;\n'+s.vertexShader.replace('#include <project_vertex>','vLod=smoothstep(uVL.z-22.,uVL.z-9.,distance(instanceMatrix[3].xz,uVL.xy));\n#include <project_vertex>');s.fragmentShader='varying float vLod;\n'+IGN+s.fragmentShader.replace('#include <map_fragment>','if(vLod>0.&&vegIgn(gl_FragCoord.xy)<vLod)discard;\n#include <map_fragment>')}
+      if(sss)s.fragmentShader=s.fragmentShader.replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(sss))};m.customProgramCacheKey=()=>'veg_'+key+sway+'_'+leaf+'_'+sss+'_'+lod;return m}
+  const leafMat=(map,sway,leaf,sss,at=.4,lod=0)=>{const m=patch(new THREE.MeshStandardMaterial({map,alphaTest:at,side:THREE.DoubleSide,vertexColors:true,roughness:.72,metalness:0}),'leaf',sway,leaf,sss,lod)
     const d=patch(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,map,alphaTest:at,side:THREE.DoubleSide}),'depth',sway,leaf,0);return[m,d]}
-  const barkMat=(map,sway)=>patch(new THREE.MeshStandardMaterial({map:map||bark.map||null,normalMap:bark.normalMap||null,vertexColors:true,roughness:.93}),'bark',sway,0,0)
+  const barkMat=(map,sway)=>patch(new THREE.MeshStandardMaterial({map:map||bark.map||null,normalMap:bark.normalMap||null,vertexColors:true,roughness:.93}),'bark',sway,0,0,1)
 
   // ---------- species ----------
   const leafTex=[T.fir,T.plane,T.birch,T.pine,T.poplar,T.fruit],barkTex=[null,T.planeBark,T.birchBark,null,null,null]
   const barkAvg=[[.30,.24,.19],[.62,.60,.50],[.80,.78,.73],[.30,.22,.17],[.36,.33,.27],[.33,.28,.23]]
   const SW=[.00042,.0003,.0006,.0004,.0004,.0012],CAP=[90,70,70,110,80,110]
   const sp=SPECIES.map(([name,build],i)=>{const b=build(),tg=b.T.geo(),lg=b.L.geo(),cap=CAP[i],mtx=new THREE.InstancedBufferAttribute(new Float32Array(cap*16),16);mtx.setUsage(THREE.DynamicDrawUsage)
-    const [lm,ld]=leafMat(leafTex[i],SW[i],i===FIR||i===PINE?.012:.026,i===FIR||i===PINE?.4:.8)
+    const [lm,ld]=leafMat(leafTex[i],SW[i],i===FIR||i===PINE?.012:.026,i===FIR||i===PINE?.45:.85,.4,1)
     const trunk=new THREE.InstancedMesh(tg,barkMat(barkTex[i],SW[i]),cap),leaf=new THREE.InstancedMesh(lg,lm,cap)
     trunk.instanceMatrix=mtx;leaf.instanceMatrix=mtx;leaf.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(cap*3).fill(1),3);leaf.customDepthMaterial=ld
     for(const m of[trunk,leaf]){m.castShadow=m.receiveShadow=true;m.frustumCulled=false;m.count=0;m.name='veg_'+name;root.add(m)}
@@ -72,15 +75,18 @@ export function create(ctx){
   for(const [k,a] of [['iPos',bPos],['iCell',bCell],['iTint',bTint]]){a.setUsage(THREE.DynamicDrawUsage);bg.setAttribute(k,a)}
   bg.instanceCount=0
   const bm=new THREE.MeshStandardMaterial({map:atlas,alphaTest:.45,side:THREE.DoubleSide,roughness:.85})
-  bm.onBeforeCompile=s=>{s.vertexShader='attribute vec4 iPos;attribute vec4 iCell;attribute vec3 iTint;varying vec3 vTint;\n'+s.vertexShader
+  bm.onBeforeCompile=s=>{s.uniforms.uVL=uVL;s.vertexShader='uniform vec3 uVL;varying float vLod;attribute vec4 iPos;attribute vec4 iCell;attribute vec3 iTint;varying vec3 vTint;\n'+s.vertexShader
       .replace('#include <uv_vertex>',`#include <uv_vertex>
  vTint=iTint;vMapUv=iCell.xy+vec2(iCell.w<0.?1.-uv.x:uv.x,uv.y)*vec2(.25,1./3.);`)
       .replace('#include <beginnormal_vertex>',`vec2 bd=normalize(cameraPosition.xz-iPos.xz+vec2(1e-4));vec3 bdr=vec3(bd.y,0.,-bd.x);
  vec3 objectNormal=normalize(bdr*position.x*2.1+vec3(0.,(position.y-.3)*1.2,0.)+vec3(bd.x,0.,bd.y)*.6);`)
-      .replace('#include <begin_vertex>','vec3 transformed=iPos.xyz+bdr*position.x*iPos.w+vec3(0.,position.y*iCell.z,0.);')
-    s.fragmentShader='varying vec3 vTint;\n'+s.fragmentShader.replace('#include <color_fragment>','diffuseColor.rgb*=vTint;').replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(.4))}
+      .replace('#include <begin_vertex>','vLod=smoothstep(uVL.z-22.,uVL.z-9.,distance(iPos.xz,uVL.xy));vec3 transformed=iPos.xyz+bdr*position.x*iPos.w+vec3(0.,position.y*iCell.z,0.);')
+    s.fragmentShader='varying vec3 vTint;varying float vLod;\n'+IGN+s.fragmentShader.replace('#include <color_fragment>','if(vLod<1.&&vegIgn(gl_FragCoord.xy)>=vLod)discard;diffuseColor.rgb*=vTint;').replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(.4))}
   bm.customProgramCacheKey=()=>'veg_billboard'
-  const far=new THREE.Mesh(bg,bm);far.frustumCulled=false;far.receiveShadow=false;far.name='veg_far';root.add(far)
+  const far=new THREE.Mesh(bg,bm);far.frustumCulled=false;far.receiveShadow=false;far.castShadow=true
+  // the shadow pass turns the cards towards the light, so distant trees throw shadows for 4 triangles each
+  far.customDepthMaterial=(()=>{const d=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,map:atlas,alphaTest:.45,side:THREE.DoubleSide});d.onBeforeCompile=s=>{s.vertexShader='attribute vec4 iPos;attribute vec4 iCell;\n'+s.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\n vMapUv=iCell.xy+vec2(iCell.w<0.?1.-uv.x:uv.x,uv.y)*vec2(.25,1./3.);')
+      .replace('#include <begin_vertex>','vec3 bdr=normalize(vec3(viewMatrix[0][0],0.,viewMatrix[2][0])+vec3(1e-5,0.,0.));vec3 transformed=iPos.xyz+bdr*position.x*iPos.w+vec3(0.,position.y*iCell.z,0.);')};d.customProgramCacheKey=()=>'veg_billboard_depth';return d})();far.name='veg_far';root.add(far)
 
   // ---------- placement ----------
   const X=[],Y=[],Z=[],S=[],SY=[],RO=[],SPC=[],CR=[],CG=[],CB=[],grid=new Map()
@@ -139,13 +145,13 @@ export function create(ctx){
   const TRI=420000,NEAR=115,FAR2=1500*1500;let near=NEAR
   const rebucket=(x,z)=>{ring.fill(0);for(let i=0;i<N;i++){const a=px[i]-x,b=pz[i]-z,d=a*a+b*b;d2[i]=d;if(d<NEAR*NEAR)ring[Math.sqrt(d)/8|0]+=sp[SPC[i]].tris}
     let acc=0;near=NEAR;for(let r=0;r<16;r++){acc+=ring[r];if(acc>TRI&&r>2){near=Math.min(NEAR,r*8);break}}
-    const n2=near*near;let bn=0;for(const s of sp)s.n=0
+    const n2=near*near,o2=Math.max(0,near-30)**2;uVL.value.z=near;let bn=0;for(const s of sp)s.n=0
     for(let i=0;i<N;i++){const d=d2[i];if(d>FAR2)continue;const k=SPC[i],s=sp[k]
       if(d<n2&&s.n<s.cap){const c=Math.cos(RO[i])*S[i],q=Math.sin(RO[i])*S[i],a=s.mtx.array,o=s.n*16;a[o]=c;a[o+1]=0;a[o+2]=-q;a[o+3]=0;a[o+4]=0;a[o+5]=S[i]*SY[i];a[o+6]=0;a[o+7]=0;a[o+8]=q;a[o+9]=0;a[o+10]=c;a[o+11]=0;a[o+12]=px[i];a[o+13]=py[i];a[o+14]=pz[i];a[o+15]=1
-        const cc=s.col.array,j=s.n*3;cc[j]=CR[i];cc[j+1]=CG[i];cc[j+2]=CB[i];s.n++}
-      else if(bn<BCAP){const j=bn*4,e=ext[k]*S[i],c=k*2+(RO[i]>3.14?1:0);bPos.array[j]=px[i];bPos.array[j+1]=py[i];bPos.array[j+2]=pz[i];bPos.array[j+3]=e;bCell.array[j]=(c%4)*.25;bCell.array[j+1]=(c>>2)/3;bCell.array[j+2]=e*SY[i];bCell.array[j+3]=(RO[i]*7%1)>.5?1:-1
+        const cc=s.col.array,j=s.n*3;cc[j]=CR[i];cc[j+1]=CG[i];cc[j+2]=CB[i];s.n++;if(d<o2)continue}
+      if(bn<BCAP){const j=bn*4,e=ext[k]*S[i],c=k*2+(RO[i]>3.14?1:0);bPos.array[j]=px[i];bPos.array[j+1]=py[i];bPos.array[j+2]=pz[i];bPos.array[j+3]=e;bCell.array[j]=(c%4)*.25;bCell.array[j+1]=(c>>2)/3;bCell.array[j+2]=e*SY[i];bCell.array[j+3]=(RO[i]*7%1)>.5?1:-1
         const t=bn*3;bTint.array[t]=CR[i];bTint.array[t+1]=CG[i];bTint.array[t+2]=CB[i];bn++}}
-    for(const s of sp){s.trunk.count=s.leaf.count=s.n;s.trunk.visible=s.leaf.visible=s.n>0;s.mtx.needsUpdate=true;s.col.needsUpdate=true}
+    const part=(a,n)=>{a.clearUpdateRanges();a.addUpdateRange(0,n*a.itemSize)};part(bPos,bn);part(bCell,bn);part(bTint,bn);for(const s of sp){part(s.mtx,s.n);part(s.col,s.n);s.trunk.count=s.leaf.count=s.n;s.trunk.visible=s.leaf.visible=s.n>0;s.mtx.needsUpdate=true;s.col.needsUpdate=true}
     bg.instanceCount=bn;bPos.needsUpdate=bCell.needsUpdate=bTint.needsUpdate=true}
 
   // ---------- hedge + picket fence ----------
@@ -179,25 +185,25 @@ export function create(ctx){
   const strip=(x,z)=>ctx.stationGrass?ctx.stationGrass(x,z):x>4.2&&x<6.6&&(z>-19.4&&z<-12.6||z>-5.4&&z<7.9)
   const GK={park:1,grass:1,cemetery:1,village_green:1,meadow:1,forest:1}
   const lawn=(x,z)=>(strip(x,z)||GK[area(x,z)]===1)&&RD(x,z).d>.25&&!bAt(x,z)
-  const tuft=()=>{const g=new G,R=rnd(5),n=new V3(),p=new V3();for(let b=0;b<15;b++){const a=R()*6.283,r=Math.sqrt(R())*.27,x=Math.cos(a)*r,z=Math.sin(a)*r,h=.06+R()*R()*.17,q=R()*6.283,w=.0045+R()*.004,lx=Math.cos(q)*h*.6,lz=Math.sin(q)*h*.6,tx=-Math.sin(q)*w,tz=Math.cos(q)*w,y=.85+R()*.35
-      n.set(lx*2,.9,lz*2).normalize();const v=(X,Y_,Z_,c)=>g.v(p.set(X,Y_,Z_),n,0,0,[c*y*(.95+R()*.2),c*y,c*y]);g.i.push(v(x-tx,0,z-tz,.5),v(x+tx,0,z+tz,.5),v(x+lx,h,z+lz,1.3))}return g.geo()}
+  const tuft=()=>{const g=new G,R=rnd(5),n=new V3(),p=new V3();for(let b=0;b<18;b++){const a=R()*6.283,r=Math.sqrt(R())*.31,x=Math.cos(a)*r,z=Math.sin(a)*r,h=.045+R()*R()*.13,q=R()*6.283,w=.0065+R()*.006,lx=Math.cos(q)*h*.6,lz=Math.sin(q)*h*.6,tx=-Math.sin(q)*w,tz=Math.cos(q)*w,y=.85+R()*.35
+      n.set(lx*.8,1,lz*.8).normalize();const v=(X,Y_,Z_,c)=>g.v(p.set(X,Y_,Z_),n,0,0,[c*y*(.95+R()*.2),c*y,c*y]);g.i.push(v(x-tx,0,z-tz,.66),v(x+tx,0,z+tz,.66),v(x+lx,h,z+lz,1.22))}return g.geo()}
   const weed=()=>{const g=new G,R=rnd(6),n=new V3(),p=new V3(),v=(x,y,z,c)=>g.v(p.set(x,y,z),n,0,0,c);for(let b=0;b<9;b++){const a=b/9*6.283+R()*.5,l=.07+R()*.08,w=.014+R()*.01,c=Math.cos(a),s=Math.sin(a),h=.03+R()*.05,k=.75+R()*.5,C=[.75*k,.95*k,.6*k];n.set(c*.4,.9,s*.4).normalize();const i=[v(0,.005,0,[.4,.5,.35]),v(c*l*.55-s*w,h,s*l*.55+c*w,C),v(c*l*.55+s*w,h,s*l*.55-c*w,C),v(c*l,h*.6,s*l,C)];g.i.push(i[0],i[1],i[2],i[1],i[3],i[2])}
     for(let f=0;f<2;f++){const x=(R()-.5)*.14,z=(R()-.5)*.14,h=.1+R()*.07;n.set(0,1,0);let i=[v(-.002,0,0,[.7,.8,.5]),v(.002,0,0,[.7,.8,.5]),v(x,h,z,[.9,1,.6])];g.i.push(...i);const c=v(x,h+.006,z,[7,3.6,.12]);let q=[];for(let k=0;k<7;k++)q.push(v(x+Math.cos(k*.8976)*.017,h,z+Math.sin(k*.8976)*.017,[8,4.6,.2]));for(let k=0;k<7;k++)g.i.push(c,q[k],q[(k+1)%7])}return g.geo()}
-  const gmat=(c,k)=>{const m=new THREE.MeshStandardMaterial({color:c,vertexColors:true,side:THREE.DoubleSide,roughness:.8});m.onBeforeCompile=s=>{s.uniforms.uTime=uniforms.uTime;s.vertexShader='uniform float uTime;\n'+s.vertexShader.replace('#include <begin_vertex>',`vec3 transformed=vec3(position);{vec2 w=instanceMatrix[3].xz;float d=distance(w,cameraPosition.xz);transformed*=1.-smoothstep(20.,28.,d);transformed.xz+=vec2(sin(uTime*1.9+w.x*.6+w.y*.3),cos(uTime*1.6+w.y*.7))*position.y*.12;}`)
-      s.fragmentShader=s.fragmentShader.replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(.7))};m.customProgramCacheKey=()=>'veg_grass';return m}
-  const patchGrid=(n,cell,geo,mat,valid,salt,smin,smax)=>{const m=new THREE.InstancedMesh(geo,mat,n*n);m.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(n*n*3).fill(1),3);m.frustumCulled=false;m.receiveShadow=true;root.add(m);const MA=new Float32Array(n*n*16),CA=new Float32Array(n*n*3)
+  const gmat=(c,k)=>{const m=new THREE.MeshStandardMaterial({color:c,vertexColors:true,side:THREE.DoubleSide,roughness:.9,depthWrite:false});m.onBeforeCompile=s=>{s.uniforms.uTime=uniforms.uTime;s.vertexShader='uniform float uTime;\n'+s.vertexShader.replace('#include <begin_vertex>',`vec3 transformed=vec3(position);{vec2 w=instanceMatrix[3].xz;float d=distance(w,cameraPosition.xz);transformed.xz*=1.+d*.028;transformed*=1.-smoothstep(15.,22.5,d);float gn=.5+.25*sin(w.x*.31+w.y*.17+1.)+.25*sin(w.x*.13-w.y*.41+sin(w.y*.23)*2.);vColor.rgb*=mix(vec3(1.2,1.06,.72),vec3(.84,1.,.86),gn);transformed.xz+=vec2(sin(uTime*1.9+w.x*.6+w.y*.3),cos(uTime*1.6+w.y*.7))*position.y*.12;}`)
+      s.fragmentShader=s.fragmentShader.replace('#include <normal_fragment_begin>',NORMAL).replace('#include <lights_fragment_end>',SSS(.7))};m.customProgramCacheKey=()=>'veg_grass2';return m}
+  const patchGrid=(n,cell,geo,mat,valid,salt,smin,smax)=>{const m=new THREE.InstancedMesh(geo,mat,n*n);m.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(n*n*3).fill(1),3);m.frustumCulled=false;m.receiveShadow=true;m.renderOrder=1;root.add(m);const MA=new Float32Array(n*n*16),CA=new Float32Array(n*n*3)
     const wi=new Int32Array(n*n).fill(1e9|0),wj=new Int32Array(n*n),ok=new Uint8Array(n*n);let li=1e9,lj=1e9,cnt=0
     return(x,z)=>{const ci=Math.floor(x/cell),cj=Math.floor(z/cell);if(Math.abs(ci-li)<3&&Math.abs(cj-lj)<3)return;li=ci;lj=cj;const i0=ci-(n>>1),j0=cj-(n>>1),A=MA,C=CA;let ch=false
       for(let a=0;a<n;a++){const i=i0+(((a-i0)%n)+n)%n;for(let b=0;b<n;b++){const j=j0+(((b-j0)%n)+n)%n,s=a*n+b;if(wi[s]===i&&wj[s]===j)continue;wi[s]=i;wj[s]=j;const gx=(i+hash(i,j,salt))*cell,gz=(j+hash(i,j,salt+1))*cell,o=s*16,v=valid(gx,gz,hash(i,j,salt+2))?1:0
         if(v===0&&ok[s]===0)continue;cnt+=v-ok[s];ok[s]=v;ch=true;if(!v){A[o]=A[o+5]=A[o+10]=0;A[o+15]=1;continue}
         const r=hash(i,j,salt+3)*6.283,sc=lerp(smin,smax,hash(i,j,salt+4)),t=hash(i>>2,j>>2,salt+5),q=.8+.4*hash(i,j,salt+6);A[o]=Math.cos(r)*sc;A[o+2]=-Math.sin(r)*sc;A[o+5]=sc;A[o+8]=Math.sin(r)*sc;A[o+10]=Math.cos(r)*sc;A[o+12]=gx;A[o+13]=H(gx,gz)+(strip(gx,gz)?.1:0);A[o+14]=gz;A[o+15]=1;C[s*3]=q*lerp(.85,1.35,t);C[s*3+1]=q;C[s*3+2]=q*.9}}
       if(ch){const D=m.instanceMatrix.array,E=m.instanceColor.array;let q=0;for(let s=0;s<n*n;s++)if(ok[s]){const o=s*16,p=q*16;for(let k=0;k<16;k++)D[p+k]=A[o+k];for(let k=0;k<3;k++)E[q*3+k]=C[s*3+k];q++}m.count=q;m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true}m.visible=cnt>0}}
-  const grassUp=patchGrid(136,.42,tuft(),gmat(0x69793a),(x,z)=>lawn(x,z),200,.7,1.5)
-  const weedUp=patchGrid(60,.95,weed(),gmat(0x4f7030),(x,z,h)=>{const d=RD(x,z).d;if(d>0&&d<.3)return h<.4;return h<.22&&lawn(x,z)},300,.6,1.4)
+  const grassUp=patchGrid(122,.38,tuft(),gmat(0x7f8d42),(x,z)=>lawn(x,z),200,.7,1.5)
+  const weedUp=patchGrid(60,.95,weed(),gmat(0x5f7f38),(x,z,h)=>{const d=RD(x,z).d;if(d>0&&d<.3)return h<.4;return h<.22&&lawn(x,z)},300,.6,1.4)
 
   // ---------- update ----------
   let lx=1e9,lz=1e9
-  const update=(dt,p)=>{if(!p)return;const x=p.x,z=p.z;if((x-lx)**2+(z-lz)**2>64){lx=x;lz=z;rebucket(x,z);for(const h of hedges){const d=Math.hypot(h[2].x-x,h[2].z-z);h[0].visible=d<420;h[1].visible=d<130}}
+  const update=(dt,p)=>{if(!p)return;const x=p.x,z=p.z;uVL.value.x=x;uVL.value.y=z;if((x-lx)**2+(z-lz)**2>64){lx=x;lz=z;rebucket(x,z);for(const h of hedges){const d=Math.hypot(h[2].x-x,h[2].z-z);h[0].visible=d<420;h[1].visible=d<130}}
     grassUp(x,z);weedUp(x,z)}
   safe(update,0,ctx.camera?.position||{x:5,z:20})
   ctx.vegetation={count:N,median:med,tris:sp.map(s=>s.tris)}

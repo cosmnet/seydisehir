@@ -5,3 +5,4 @@ CONTRACT.md
 .DS_Store
 data/*
 !data/*.py
+CONTRACT2.md

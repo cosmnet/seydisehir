@@ -33,11 +33,12 @@ export async function makeCore(renderer,scene,camera,onProgress){
  const finishColliders=()=>{for(const b of data.buildings)if(!b.noCollide)for(let i=0;i<b.p.length;i++)addSeg(b.p[i],b.p[(i+1)%b.p.length],b)}
  const collide=(p,R)=>{for(let it=0;it<3;it++){let hit=false;for(const s of col.at(p.x,p.z)){const dx=s.b[0]-s.a[0],dz=s.b[1]-s.a[1],l=dx*dx+dz*dz;if(!l)continue;const t=Math.max(0,Math.min(1,((p.x-s.a[0])*dx+(p.z-s.a[1])*dz)/l)),qx=p.x-s.a[0]-t*dx,qz=p.z-s.a[1]-t*dz,d=Math.hypot(qx,qz);if(d<R&&d>1e-5){p.x+=qx/d*(R-d);p.z+=qz/d*(R-d);hit=true}}
   for(const c of circles.at(p.x,p.z)){const qx=p.x-c.x,qz=p.z-c.z,d=Math.hypot(qx,qz);if(d<R+c.r&&d>1e-5){p.x+=qx/d*(R+c.r-d);p.z+=qz/d*(R+c.r-d);hit=true}}if(!hit)break}}
+ const collideQuery=(x,z,r=3)=>{const segs=new Set,cs=new Set;for(let i=Math.floor((x-r)/8);i<=Math.floor((x+r)/8);i++)for(let j=Math.floor((z-r)/8);j<=Math.floor((z+r)/8);j++){const k=i+'_'+j;for(const s of col.m.get(k)||[])segs.add(s);for(const c of circles.m.get(k)||[])cs.add(c)}return{segs:[...segs],circles:[...cs]}}
  // textures
  const TL=new THREE.TextureLoader(),tc={},an=Math.min(8,renderer.capabilities.getMaxAnisotropy())
  const tex=n=>tc[n]||(tc[n]=Object.fromEntries([['map','d'],['normalMap','n'],['roughnessMap','r']].map(([k,s])=>{const t=TL.load(`tex/${n}_${s}.jpg`);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=an;if(s==='d')t.colorSpace=THREE.SRGBColorSpace;return[k,t]})))
  // chunk streaming
- const ctx={THREE,scene,camera,renderer,data,H,rng,tex,roadDist,buildingAt,isFree,areaAt,nearBuildings,addCollider,collide,finishColliders,inside,warm:true,budget:0,managers:[],uniforms:{uTime:{value:0},uNight:{value:0},uSunDir:{value:new THREE.Vector3(.4,.8,.4)}}}
+ const ctx={THREE,scene,camera,renderer,data,H,rng,tex,roadDist,buildingAt,isFree,areaAt,nearBuildings,addCollider,collide,collideQuery,finishColliders,inside,warm:true,budget:0,managers:[],uniforms:{uTime:{value:0},uNight:{value:0},uSunDir:{value:new THREE.Vector3(.4,.8,.4)}}}
  ctx.makeChunks=({size,radius,build})=>{const live=new Map();let pend=[],lx=1e9,lz=1e9
   const mgr={pending:0,live,update(pos){if(Math.hypot(pos.x-lx,pos.z-lz)>size*.2){lx=pos.x;lz=pos.z;pend=[];const R=Math.ceil(radius/size)+1,ci=Math.floor(pos.x/size),cj=Math.floor(pos.z/size)
     const dist=(i,j)=>Math.hypot(Math.max(0,Math.abs((i+.5)*size-pos.x)-size/2),Math.max(0,Math.abs((j+.5)*size-pos.z)-size/2))

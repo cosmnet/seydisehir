@@ -1,17 +1,12 @@
 // Terrain, streets, boulevard median, canals and mountains.
+// Street layout is evaluated as distance fields in ground_worker.js (see ground_field.js) and shaded in ground_shaders.js.
 import * as THREE from 'three'
-import { NOISE, TILE_PARS, TILE_MAP, TILE_NORMAL, FAR_PARS, FAR_MAP } from './ground_shaders.js'
+import { NOISE, TILE_PARS, TILE_MAP, TILE_NORMAL, DEC_PARS, DEC_MAP, FAR_PARS, FAR_MAP } from './ground_shaders.js'
+import { TILE, PAD, SPAN, CELLS, GRID, CELL, hash, isBlvd, isLoop, FOOT, resample, makeField, makeTown } from './ground_field.js'
 
-const BLVD = 'Seyit Harun Bulvarı'
 const LAYERS = ['asphalt', 'pave', 'brickpave', 'grass', 'dirt']
-const TILE = 128, PAD = 2, CELLS = 24
-const hash = (a, b = 0) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s) }
 const base = (import.meta.env && import.meta.env.BASE_URL) || './'
 const url = p => base + p
-const isLoop = r => { const a = r.p[0], b = r.p[r.p.length - 1]; return r.p.length > 5 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.5 }
-const isBlvd = r => r.n === BLVD && !isLoop(r)
-const SIDE = { secondary: 1, tertiary: 1, residential: 1, living_street: 1, unclassified: 1, tertiary_link: 1, secondary_link: 1 }
-const FOOT = { footway: 1, path: 1, pedestrian: 1, steps: 1 }
 
 function segDist(px, pz, a, b) {
   const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz || 1e-9
@@ -20,17 +15,6 @@ function segDist(px, pz, a, b) {
   return { d: Math.hypot(px - x, pz - z), x, z }
 }
 function polyDist(px, pz, p) { let best = { d: 1e9 }; for (let i = 0; i + 1 < p.length; i++) { const q = segDist(px, pz, p[i], p[i + 1]); if (q.d < best.d) best = q } return best }
-function resample(p, step) {
-  const out = []; let carry = 0
-  for (let i = 0; i + 1 < p.length; i++) {
-    const a = p[i], b = p[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-6) continue
-    const dx = (b[0] - a[0]) / L, dz = (b[1] - a[1]) / L
-    let s = carry; for (; s < L; s += step) out.push({ x: a[0] + dx * s, z: a[1] + dz * s, dx, dz })
-    carry = s - L
-  }
-  return out
-}
-
 // ---------- median between the two boulevard carriageways ----------
 function computeMedian(data) {
   const bl = data.roads.filter(isBlvd), south = [], north = []
@@ -104,25 +88,6 @@ function buildMedian(ctx, runs, group) {
   const dt = ctx.tex ? ctx.tex('dirt') : {}
   const sm = new THREE.Mesh(strip(sr), new THREE.MeshStandardMaterial({ map: dt.map || null, normalMap: dt.normalMap || null, color: 0x77736b, roughness: 1, side: THREE.DoubleSide }))
   km.receiveShadow = sm.receiveShadow = true; km.castShadow = true; group.add(km, sm)
-  // boulevard sidewalk kerbs
-  const er = []
-  for (const r of ctx.data.roads) {
-    if (!isBlvd(r)) continue
-    const mid = ctx.median
-    let brk = true, s = 0
-    for (const m of resample(r.p, 1.5)) {
-      s += 1.5
-      const o = r.w / 2, x = m.x - m.dz * o, z = m.z + m.dx * o // right-hand side of travel = shop side
-      const px = m.x - m.dz * (o + .5), pz = m.z + m.dx * (o + .5)
-      let ok = true
-      for (const q of ctx.data.roads) { if (q === r || FOOT[q.k]) continue; const b = q.p; let c = false; for (const v of b) if (Math.abs(v[0] - x) < 260 && Math.abs(v[1] - z) < 260) { c = true; break } if (c && polyDist(px, pz, b).d < q.w / 2 + .5) { ok = false; break } }
-      if (ok && x < 14 && ((z > -30 && z < -23) || (z > 3 && z < 15))) ok = false // station entrances
-      if (!ok) { brk = true; continue }
-      const P = (e, y, v) => { const a = m.x - m.dz * (o + e), b = m.z + m.dx * (o + e); return [a, H(a, b) + y, b, s, v] }
-      const row = [P(0, -.1, 0), P(.0, .075, .5), P(.03, .1, .6), P(.2, .1, 1), P(.42, .0, 1.4)]; if (brk) row.brk = 1; brk = false; er.push(row)
-    }
-  }
-  if (er.length) { const m = new THREE.Mesh(strip(er), km.material); m.receiveShadow = true; group.add(m) }
 }
 
 // ---------- canals ----------
@@ -157,17 +122,41 @@ async function loadImage(u) { const i = new Image(); i.src = u; await i.decode()
 async function texArrays(aniso) {
   const S = 1024, n = LAYERS.length, alb = new Uint8Array(S * S * 4 * n), nor = new Uint8Array(S * S * 4 * n)
   const cv = document.createElement('canvas'); cv.width = cv.height = S; const g = cv.getContext('2d', { willReadFrequently: true })
-  const imgs = await Promise.all(LAYERS.flatMap(l => ['d', 'n', 'r'].map(k => loadImage(url(`tex/${l}_${k}.jpg`)).catch(() => null))))
+  const imgs = await Promise.all([...LAYERS.flatMap(l => ['d', 'n', 'r'].map(k => `tex/${l}_${k}.jpg`)), 'tex/asphalt_h.jpg'].map(u => loadImage(url(u)).catch(() => null)))
   const px = i => { if (!i) return null; g.drawImage(i, 0, 0, S, S); return g.getImageData(0, 0, S, S).data }
+  // the scanned tarmac has long vertical cracks that would repeat visibly: cover them with clean columns
+  const heal = D => { if (!D) return; for (const [a, b, o] of [[84, 172, 160], [488, 604, -190], [612, 684, 290], [688, 866, -515]]) for (let y = 0; y < S; y++) for (let x = a; x < b; x++) { const w = Math.min(1, Math.min(x - a, b - x) / 18), p = (y * S + x) * 4, q = (((y + 317) % S) * S + ((x + o + S) % S)) * 4; for (let c = 0; c < 3; c++) D[p + c] += (D[q + c] - D[p + c]) * w } }
   for (let l = 0; l < n; l++) {
-    const D = px(imgs[l * 3]), o = l * S * S * 4; if (D) alb.set(D, o); else alb.fill(120, o, o + S * S * 4)
-    const N = px(imgs[l * 3 + 1]); if (N) nor.set(N, o); else nor.fill(128, o, o + S * S * 4)
-    const R = px(imgs[l * 3 + 2]); for (let i = 0; i < S * S; i++) alb[o + i * 4 + 3] = R ? R[i * 4] : 230
+    const o = l * S * S * 4, D = px(imgs[l * 3]); if (!l) heal(D); if (D) alb.set(D, o); else alb.fill(120, o, o + S * S * 4)
+    const N = px(imgs[l * 3 + 1]); if (!l) heal(N); if (N) nor.set(N, o); else nor.fill(128, o, o + S * S * 4)
+    const R = px(imgs[l * 3 + 2]); if (!l) heal(R); for (let i = 0; i < S * S; i++) alb[o + i * 4 + 3] = R ? R[i * 4] : 230
   }
+  const hi = px(imgs[n * 3]); heal(hi) // aggregate height, high-passed, lives in the normal array's alpha
+  if (hi) {
+    const Q = 32, m = new Float32Array(Q * Q), k = S / Q; for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) m[(y / k | 0) * Q + (x / k | 0)] += hi[(y * S + x) * 4] / (k * k)
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const u = x / k - .5 + Q, v = y / k - .5 + Q, i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, M = (p, q) => m[(q % Q) * Q + p % Q], lo = (M(i, j) * (1 - a) + M(i + 1, j) * a) * (1 - b) + (M(i, j + 1) * (1 - a) + M(i + 1, j + 1) * a) * b, o = (y * S + x) * 4; nor[o + 3] = Math.max(0, Math.min(255, 150 + (hi[o] - lo) * 3.2)) }
+  } else for (let i = 3; i < S * S * 4; i += 4) nor[i] = 150
   const mk = a => { const t = new THREE.DataArrayTexture(a, S, S, n); t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = aniso; t.needsUpdate = true; return t }
-  // canvas rows go top-down: flip v by sampling is unnecessary for tiling albedo, but normals' green must follow
-  for (let i = 1; i < nor.length; i += 4) nor[i] = 255 - nor[i]
+  for (let i = 1; i < nor.length; i += 4) nor[i] = 255 - nor[i] // canvas rows go top-down: green follows
   return { alb: mk(alb), nor: mk(nor) }
+}
+// 4 x 2 cells: straight, straight+left, straight+right, YAVAŞ | round cover, drain grate, bus-stop zigzag, square cover
+function decalAtlas(aniso) {
+  const C = 512, c = document.createElement('canvas'); c.width = C * 4; c.height = C * 2; const g = c.getContext('2d')
+  const cell = (i, f) => { g.save(); g.translate((i % 4) * C, (i >> 2) * C); g.beginPath(); g.rect(0, 0, C, C); g.clip(); f(); g.restore() }
+  g.fillStyle = g.strokeStyle = '#fff'; const poly = p => { g.beginPath(); p.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fill() }
+  const up = x => { poly([[x - 32, 500], [x + 32, 500], [x + 32, 200], [x - 32, 200]]); poly([[x - 100, 205], [x, 12], [x + 100, 205]]) }
+  const side = (x, s) => { poly([[x, 430], [x, 372], [x + s * 120, 300], [x + s * 120, 352]]); poly([[x + s * 110, 246], [x + s * 215, 318], [x + s * 110, 405]]) }
+  cell(0, () => up(256)); cell(1, () => { up(330); side(320, -1) }); cell(2, () => { up(182); side(192, 1) })
+  cell(3, () => { g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.setTransform(1, 0, 0, 2.55, 3 * C + 256, 440); g.font = 'bold 146px Arial, Helvetica, sans-serif'; g.fillText('YAVAŞ', 0, 0, 480); g.setTransform(1, 0, 0, 1, 0, 0) })
+  const iron = (sq) => { const R = 236; const sh = r => { g.beginPath(); if (sq) g.rect(256 - r, 256 - r, 2 * r, 2 * r); else g.arc(256, 256, r, 0, 7); g.fill() }
+    g.fillStyle = '#5a7a5a'; sh(R + 14); g.fillStyle = '#8c8c8c'; sh(R - 14); g.fillStyle = '#101010'; sh(R - 30); g.fillStyle = '#9a9a9a'; sh(R - 38); g.fillStyle = '#3c3c3c'; sh(R - 56)
+    g.save(); g.beginPath(); if (sq) g.rect(256 - R + 60, 256 - R + 60, 2 * R - 120, 2 * R - 120); else g.arc(256, 256, R - 60, 0, 7); g.clip(); g.fillStyle = '#c8c8c8'; for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const px = 40 + x * 30 + (y & 1) * 15, py = 40 + y * 30; g.save(); g.translate(px, py); g.rotate((x + y) & 1 ? .78 : -.78); g.fillRect(-10, -4, 20, 8); g.restore() } g.restore()
+    g.fillStyle = '#b8b8b8'; g.beginPath(); g.arc(256, 256, 62, 0, 7); g.fill(); g.fillStyle = '#2c2c2c'; g.font = 'bold 34px Arial'; g.textAlign = 'center'; g.fillText('SU', 256, 268); g.fillStyle = '#050505'; for (const s of [-1, 1]) g.fillRect(256 + s * 120 - 14, 250, 28, 12) }
+  cell(4, () => iron(0)); cell(7, () => iron(1))
+  cell(5, () => { g.fillStyle = '#5a7a5a'; g.fillRect(6, 6, 500, 500); g.fillStyle = '#a0a0a0'; g.fillRect(30, 18, 452, 476); g.fillStyle = '#000'; for (let i = 0; i < 11; i++) for (const x of [58, 270]) g.fillRect(x, 36 + i * 41, 184, 22) })
+  cell(6, () => { g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 34; g.lineJoin = 'miter'; g.beginPath(); for (let i = 0; i <= 8; i++) g[i ? 'lineTo' : 'moveTo'](i & 1 ? 470 : 42, 10 + i * 61.5); g.stroke() })
+  const t = new THREE.CanvasTexture(c); t.flipY = false; t.anisotropy = aniso; t.premultiplyAlpha = false; return t
 }
 function noiseTexture() {
   const S = 256, d = new Uint8Array(S * S * 4)
@@ -191,84 +180,20 @@ export async function create(ctx) {
   const guard = (n, f) => { try { f() } catch (e) { console.warn('ground ' + n + ': ' + (e.stack || e)) } }
   guard('median', () => buildMedian(ctx, med.runs, group)); guard('water', () => buildWater(ctx, group))
 
-  // ----- building density (town-ness)
-  const dens = new Map(), dk = (i, j) => i * 100003 + j
-  for (const b of data.buildings) { const x = b.cx ?? b.p[0][0], z = b.cz ?? b.p[0][1], k = dk(Math.floor(x / 40), Math.floor(z / 40)); dens.set(k, (dens.get(k) || 0) + 1) }
-  const town = (x, z) => { const fx = x / 40 - .5, fz = z / 40 - .5, i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j; let s = 0; for (let m = -1; m <= 2; m++) for (let n = -1; n <= 2; n++) { const w = Math.max(0, 1.5 - Math.abs(m - a)) * Math.max(0, 1.5 - Math.abs(n - b)); s += w * (dens.get(dk(i + m, j + n)) || 0) } return Math.min(1, Math.max(0, (s - .8) / 3)) }
-
-  // ----- roads bucketed per tile
-  const bucket = new Map(), put = (kind, o, x0, z0, x1, z1) => { for (let i = Math.floor(x0 / TILE); i <= Math.floor(x1 / TILE); i++) for (let j = Math.floor(z0 / TILE); j <= Math.floor(z1 / TILE); j++) { const k = i + ',' + j; let b = bucket.get(k); if (!b) bucket.set(k, b = { road: [], walk: [], area: [], line: [], zebra: [], clear: [], water: [] }); if (!b[kind].includes(o)) b[kind].push(o) } }
-  const bb = (p, m) => { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; for (const q of p) { a = Math.min(a, q[0]); b = Math.min(b, q[1]); c = Math.max(c, q[0]); d = Math.max(d, q[1]) } return [a - m, b - m, c + m, d + m] }
-  const nodes = new Map()
-  data.roads.forEach((r, ri) => {
-    try {
-      if (!r.p || r.p.length < 2) return
-      if (r.k !== 'track') put(FOOT[r.k] ? 'walk' : 'road', FOOT[r.k] ? { p: r.p, w: r.w, brick: 1 } : r, ...bb(r.p, r.w / 2 + 4))
-      if (FOOT[r.k] || r.k === 'track' || r.k === 'service') return
-      r.p.forEach((q, i) => { const k = q[0].toFixed(1) + ',' + q[1].toFixed(1); let n = nodes.get(k); if (!n) nodes.set(k, n = { x: q[0], z: q[1], a: [] }); for (const s of [-1, 1]) { const o = r.p[i + s]; if (o) { const l = Math.hypot(o[0] - q[0], o[1] - q[1]); if (l > .3) n.a.push({ r, dx: (o[0] - q[0]) / l, dz: (o[1] - q[1]) / l, l }) } } })
-      if (SIDE[r.k]) {
-        const bl = isBlvd(r), pts = resample(r.p, 14); pts.push({ x: r.p[r.p.length - 1][0], z: r.p[r.p.length - 1][1] })
-        const full = [r.p[0]]; let cur = []; const w = r.w + 2 * (bl ? 11 : 2.4), brick = bl || hash(ri, 7) < .6 ? 1 : 0
-        const flush = () => { if (cur.length > 1) { const o = { p: cur, w, brick }; put('walk', o, ...bb(cur, w / 2 + 2)) } cur = [] }
-        // keep the original vertices so the stroke follows the carriageway exactly
-        for (let i = 0; i + 1 < r.p.length; i++) { const a = r.p[i], b = r.p[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(L / 18)); for (let j = 0; j < n; j++) { const t0 = j / n, t1 = (j + 1) / n, p0 = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0], p1 = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1]; if (town((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2) > .3) { if (!cur.length) cur.push(p0); cur.push(p1) } else flush() } }
-        flush()
-      }
-      if (/secondary|tertiary|trunk|primary/.test(r.k) && !/link/.test(r.k) && !isLoop(r)) put('line', r, ...bb(r.p, 6))
-    } catch (e) { console.warn('ground road', e.message) }
-  })
-  for (const n of nodes.values()) {
-    if (n.a.length < 3) continue
-    const mw = Math.max(...n.a.map(a => a.r.w)); const main = n.a.filter(a => /secondary|tertiary/.test(a.r.k)); if (!main.length) continue
-    put('clear', { x: n.x, z: n.z, r: mw / 2 + 1.5 }, n.x - 9, n.z - 9, n.x + 9, n.z + 9)
-    if (town(n.x, n.z) < .5) continue
-    for (const a of main) { if (isLoop(a.r) || a.l < 16) continue; if (!isBlvd(a.r) && hash(n.x, n.z) > .55) continue; const o = mw / 2 + 4.2; const zc = { x: n.x + a.dx * o, z: n.z + a.dz * o, dx: a.dx, dz: a.dz, w: a.r.w }; put('zebra', zc, zc.x - 8, zc.z - 8, zc.x + 8, zc.z + 8) }
-  }
-  for (const a of data.areas || []) if (a.p && a.p.length > 2) put('area', a, ...bb(a.p, 3))
-  for (const w of data.water || []) if (w.p) resample(w.p, 30).forEach(m => put('water', w, m.x - 34, m.z - 34, m.x + 34, m.z + 34))
-
-  // ----- mask painting
-  // near the edge one stroke per texel gives a continuous distance ramp
-  const stepsFor = h => { const s = []; for (let i = Math.floor(1.15 / h); i * h > -.55; i--) s.push(i * h); for (const o of [-.8, -1.1, -1.4, -1.8, -2.2, -2.7, -3.3, -4]) if (o < s[s.length - 1] - .1) s.push(o); return s }
-  const f = o => Math.round(255 * Math.max(0, Math.min(1, (1.2 - o) / 5.2)))
-  function paint(x0, z0, res) {
-    const span = TILE + 2 * PAD, k = res / span, b = bucket.get(Math.round(x0 / TILE) + ',' + Math.round(z0 / TILE))
-    const mk = () => { const c = document.createElement('canvas'); c.width = c.height = res; const g = c.getContext('2d', { alpha: false }); g.fillStyle = '#000'; g.fillRect(0, 0, res, res); g.setTransform(k, 0, 0, k, -(x0 - PAD) * k, -(z0 - PAD) * k); g.lineJoin = g.lineCap = 'round'; return [c, g] }
-    const [ca, A] = mk(), [cb, B] = mk()
-    const path = (g, p, close) => { g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (let i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); if (close) g.closePath() }
-    const each = (l, fn) => { for (const o of l || []) try { fn(o) } catch (e) { /* skip a bad shape */ } }
-    const bl = ctx.nearBuildings ? ctx.nearBuildings(x0 - 45, z0 - 45, x0 + TILE + 45, z0 + TILE + 45) : []
-    const asph = (b?.area || []).filter(a => a.k === 'parking' || a.k === 'bus_station')
-    const STEPS = stepsFor(1 / k)
-    STEPS.forEach((o, i) => {
-      const next = STEPS[i + 1] ?? o - .6, v = f((o + next) / 2); A.strokeStyle = A.fillStyle = `rgb(${v},0,0)`
-      each(b?.road, r => { const w = r.w + 2 * o; if (w > .1) { path(A, r.p); A.lineWidth = w; A.stroke() } })
-      if (o > -1e-6) each(asph, a => { path(A, a.p, 1); if (o > 1e-6) { A.lineWidth = 2 * o; A.stroke() } else { A.fillStyle = `rgb(${f(-2.2)},0,0)`; A.fill() } })
-    })
-    A.globalCompositeOperation = B.globalCompositeOperation = 'lighter'
-    const pav = (p, w, brick, fill) => { A.strokeStyle = A.fillStyle = '#0f0'; path(A, p, fill); if (fill) A.fill(); if (w) { A.lineWidth = w; A.stroke() } if (brick) { B.strokeStyle = B.fillStyle = '#0f0'; path(B, p, fill); if (fill) B.fill(); if (w) { B.lineWidth = w + .3; B.stroke() } } }
-    each(b?.walk, w => pav(w.p, w.w, w.brick))
-    each(bl, q => { if (town(q.cx ?? q.p[0][0], q.cz ?? q.p[0][1]) > .4 && (q.k !== 'house' || hash(q.id || 0, 2) < .5)) pav(q.p, q.sh ? 7 : q.k === 'apt' ? 3.4 : 1.8, q.sh || hash(q.id || 0, 5) < .5, true) })
-    each(b?.area, a => { if (/fuel/.test(a.k)) pav(a.p, 9, 1, true); else if (/school|hospital|commercial|university|fire_station/.test(a.k)) pav(a.p, 0, hash(a.p[0][0]) < .5, true); else if (/parking|bus_station/.test(a.k)) pav(a.p, 2.4, 1, true) })
-    each(b?.area, a => { if (/park$|green|meadow|cemetery|^grass|forest|pitch/.test(a.k) && !/parking/.test(a.k)) { A.fillStyle = '#00f'; path(A, a.p, 1); A.fill() } })
-    // grass strip between the station forecourt and the boulevard
-    if (x0 < 20 && x0 + TILE > -20 && z0 < 0 && z0 + TILE > -30) { const e = z => 12.12 + (z + 34.17) * .1035 - 4.25, s = [[e(-22) - 5, -22], [e(-22) - 2.5, -22], [e(1) - 2.5, 1], [e(1) - 5, 1]]; path(A, s, 1); A.globalCompositeOperation = 'multiply'; A.fillStyle = '#f0f'; A.fill(); A.globalCompositeOperation = 'lighter'; A.fillStyle = '#00f'; A.fill() }
-    // --- paint
-    const line = (r, off, w, dash) => { B.strokeStyle = '#f00'; B.lineWidth = w; B.lineCap = 'butt'; B.setLineDash(dash || []); if (!off) path(B, r.p); else { const q = r.p, o = []; for (let i = 0; i < q.length; i++) { const a = q[Math.max(0, i - 1)], c = q[Math.min(q.length - 1, i + 1)], l = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1; o.push([q[i][0] - (c[1] - a[1]) / l * off, q[i][1] + (c[0] - a[0]) / l * off]) } path(B, o) } B.stroke(); B.setLineDash([]) }
-    each(b?.line, r => { const blv = isBlvd(r); line(r, 0, .16, /trunk|primary/.test(r.k) ? [6, 6] : [3, 4.5]); if (blv || /trunk|primary/.test(r.k)) { line(r, r.w / 2 - .35, .15); line(r, -(r.w / 2 - .35), .15) } })
-    B.globalCompositeOperation = 'multiply'; B.fillStyle = '#0ff'
-    each(b?.clear, c => { B.beginPath(); B.arc(c.x, c.z, c.r, 0, 7); B.fill() })
-    each(b?.zebra, q => { B.lineCap = 'butt'; B.lineWidth = 5.2; B.strokeStyle = '#0ff'; B.beginPath(); B.moveTo(q.x - q.dz * q.w / 2, q.z + q.dx * q.w / 2); B.lineTo(q.x + q.dz * q.w / 2, q.z - q.dx * q.w / 2); B.stroke() })
-    B.globalCompositeOperation = 'lighter'; B.strokeStyle = '#f00'; B.lineWidth = .5
-    each(b?.zebra, q => { for (let o = -q.w / 2 + .55; o < q.w / 2 - .3; o += 1) { const x = q.x - q.dz * o, z = q.z + q.dx * o; B.beginPath(); B.moveTo(x - q.dx * 1.6, z - q.dz * 1.6); B.lineTo(x + q.dx * 1.6, z + q.dz * 1.6); B.stroke() } })
-    // --- building contact dirt / occlusion
-    B.lineJoin = 'round'
-    for (const [w, v] of [[3, 26], [1.6, 34], [.7, 44]]) { B.strokeStyle = `rgb(0,0,${v})`; B.lineWidth = w; each(bl, q => { path(B, q.p, 1); B.stroke() }) }
-    // --- canal holes
-    B.strokeStyle = '#00f'; B.lineCap = 'butt'; each(b?.water, w => { path(B, w.p); B.lineWidth = /canal|river/.test(w.k) ? 4.3 : 3.1; B.stroke() })
-    const tx = c => { const t = new THREE.CanvasTexture(c); t.flipY = false; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.anisotropy = 8; t.minFilter = THREE.LinearMipmapLinearFilter; t.onUpdate = () => { t.onUpdate = null; setTimeout(() => { c.width = c.height = 1 }, 0) }; return t }
-    return [tx(ca), tx(cb)]
-  }
+  // ----- street field workers (fallback: the same code on the main thread, one tile per frame)
+  const blds = data.buildings.map((b, n) => ({ p: b.p, cx: b.cx ?? b.p[0][0], cz: b.cz ?? b.p[0][1], k: b.k, sh: b.sh, id: b.id ?? n, f: b.f }))
+  const town = makeTown(blds), pay = { roads: data.roads.map(r => ({ k: r.k, w: r.w, n: r.n, o: r.o, p: r.p })), areas: data.areas || [], water: data.water || [], buildings: blds, median: med.all.map(m => ({ x: m.x, z: m.z, w: m.w })) }
+  const done = [], workers = [], jobs = new Map(), perf = { frame: 0, build: 0, upload: 0, paint: 0, tiles: 0 }; let jid = 0, local = null
+  const railWalls = L => { for (const r of L || []) for (let i = 0; i + 1 < r.length; i += 2) { const a = r[i], b = r[Math.min(r.length - 1, i + 2)]; ctx.addCollider?.({ poly: [a, b], rail: true }) } }
+  const lost = m => { console.warn('ground worker: ' + m); workers.length = 0; if (!local) { local = makeField(pay); railWalls(local.rails) } for (const t of jobs.values()) t.busy = false; jobs.clear() }
+  try {
+    const n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 3))
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(new URL('./ground_worker.js', import.meta.url), { type: 'module' }); w.load = 0
+      w.onmessage = e => { const m = e.data; if (m.fail) return lost(m.fail); if (m.ready) { if (m.rails) railWalls(m.rails); return } w.load--; const t = jobs.get(m.id); jobs.delete(m.id); if (m.err) return console.warn('ground tile: ' + m.err); perf.paint = Math.max(perf.paint, m.ms); if (t) done.push([t, m.o]) }
+      w.onerror = e => lost(e.message || 'error'); w.postMessage({ init: pay, first: i === 0 }); workers.push(w)
+    }
+  } catch (e) { lost(e.message) }
 
   // ----- textures (async part)
   const aniso = Math.min(8, ctx.renderer?.capabilities?.getMaxAnisotropy?.() || 8)
@@ -277,35 +202,78 @@ export async function create(ctx) {
   const [arr, satNear, satFar, farBuf] = await Promise.all([texArrays(aniso), lt('data/sat_near.jpg'), lt('data/sat_far.jpg'), fetch(url('data/far.bin')).then(r => r.arrayBuffer())])
   const sn = data.satNear
 
-  function tileMaterial(tex, x0, z0) {
+  const U = ctx.uniforms || {}, shared = { uAlb: { value: arr.alb }, uNor: { value: arr.nor }, uNoise: { value: noise }, uWet: U.uWet || { value: 0 }, uRain: U.uRain || { value: 0 }, uTime: U.uTime || { value: 0 }, uSunDir: U.uSunDir || { value: new THREE.Vector3(.4, .8, .4) } }
+  const satV = new THREE.Vector4(sn.x0, sn.z0, 1 / (sn.x1 - sn.x0), 1 / (sn.z1 - sn.z0))
+  const frag = (s, pars, map) => { s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + pars).replace('#include <map_fragment>', map).replace('#include <roughnessmap_fragment>', 'float roughnessFactor=gR;').replace('#include <normal_fragment_maps>', TILE_NORMAL) }
+  function tileMaterial() {
     const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 })
-    const u = m.userData.u = { uAlb: { value: arr.alb }, uNor: { value: arr.nor }, uMaskA: { value: tex[0] }, uMaskB: { value: tex[1] }, uSat: { value: satNear }, uNoise: { value: noise }, uTile: { value: new THREE.Vector4(x0 - PAD, z0 - PAD, 1 / (TILE + 2 * PAD), 0) }, uSatExt: { value: new THREE.Vector4(sn.x0, sn.z0, 1 / (sn.x1 - sn.x0), 1 / (sn.z1 - sn.z0)) } }
+    const u = m.userData.u = { uMaskA: { value: null }, uMaskB: { value: null }, uSat: { value: satNear }, uTile: { value: new THREE.Vector4() }, uSatExt: { value: satV } }
     m.onBeforeCompile = s => {
-      Object.assign(s.uniforms, u)
+      Object.assign(s.uniforms, shared, u)
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aBase; varying vec3 vWP; varying vec3 vBase;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP=(modelMatrix*vec4(position,1.)).xyz; vBase=aBase;')
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + TILE_PARS).replace('#include <map_fragment>', TILE_MAP).replace('#include <roughnessmap_fragment>', 'float roughnessFactor=gR;').replace('#include <normal_fragment_maps>', TILE_NORMAL)
+      frag(s, TILE_PARS, TILE_MAP)
     }
-    m.customProgramCacheKey = () => 'ground-tile'
+    m.customProgramCacheKey = () => 'ground-tile2'
     return m
   }
-  const LO = 512, HI = 1024, tiles = new Set()
-  const rectD = (t, p) => Math.hypot(Math.max(t.x0 - p.x, 0, p.x - t.x0 - TILE), Math.max(t.z0 - p.z, 0, p.z - t.z0 - TILE))
-  function build(x0, z0) {
-    const n = CELLS + 1, pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), bs = new Float32Array(n * n * 3), idx = [], st = TILE / CELLS
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const x = x0 + i * st, z = z0 + j * st, o = (j * n + i) * 3; pos[o] = x; pos[o + 1] = H(x, z); pos[o + 2] = z
-      const nx = H(x - 2, z) - H(x + 2, z), nz = H(x, z - 2) - H(x, z + 2), l = Math.hypot(nx, 4, nz); nor[o] = nx / l; nor[o + 1] = 4 / l; nor[o + 2] = nz / l
-      const a = ctx.areaAt ? ctx.areaAt(x, z) : ''; bs[o] = town(x, z); bs[o + 1] = a === 'farmland' ? 1 : 0
-      if (i < CELLS && j < CELLS) { const q = j * n + i; idx.push(q, q + n, q + 1, q + 1, q + n, q + n + 1) }
-    }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('aBase', new THREE.BufferAttribute(bs, 3)); g.setIndex(idx)
-    const t = { x0, z0, res: LO, age: 0 }; const p = lastPos; if (rectD(t, p) < 60) t.res = HI
-    const tex = paint(x0, z0, t.res); const m = new THREE.Mesh(g, tileMaterial(tex, x0, z0)); m.receiveShadow = true; m.name = 'ground-tile'
-    t.mesh = m; tiles.add(t); return m
+  const decMat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 })
+  const atlas = decalAtlas(aniso)
+  decMat.onBeforeCompile = s => {
+    Object.assign(s.uniforms, shared, { uAtlas: { value: atlas } })
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aL; attribute vec4 aK; varying vec3 vWP; varying vec4 vL; varying vec4 vK;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP=(modelMatrix*vec4(position,1.)).xyz; vL=aL; vK=aK;')
+    frag(s, DEC_PARS, DEC_MAP); s.fragmentShader = s.fragmentShader.replace('#include <metalnessmap_fragment>', 'float metalnessFactor=decMetal;')
   }
-  const lastPos = new THREE.Vector3().copy(ctx.camera?.position || new THREE.Vector3())
+  decMat.customProgramCacheKey = () => 'ground-decal2'
+  const furnMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .46, metalness: .35, side: THREE.DoubleSide })
+
+  // ----- pooled GPU resources: textures are re-filled with texSubImage, materials never recompile
+  const LO = 256, HI = 512, pool = { [LO]: [], [HI]: [], mat: [] }, spare = { [LO]: [], [HI]: [] }
+  const takeTex = (res, o) => {
+    let p = pool[res].pop()
+    if (!p) { const mk = (type) => { const t = new THREE.DataTexture(null, res, res, THREE.RGBAFormat, type); t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = aniso; return t }; p = { a: mk(THREE.HalfFloatType), b: mk(THREE.UnsignedByteType), res } }
+    p.a.image = { data: o.A, width: res, height: res }; p.b.image = { data: o.B, width: res, height: res }; p.a.needsUpdate = p.b.needsUpdate = true; return p
+  }
+  const giveTex = p => { if (!p) return; if (spare[p.res].length < 4) spare[p.res].push([p.a.image.data, p.b.image.data]); if (pool[p.res].length < 14) pool[p.res].push(p); else { p.a.dispose(); p.b.dispose() } }
+  const tiles = new Set(), lastPos = new THREE.Vector3().copy(ctx.camera?.position || new THREE.Vector3()), ahead = new THREE.Vector3(), vel = new THREE.Vector3()
+  // distance to the stretch of road covered in the next seconds, not just to the eye
+  const rectD = t => { let m = 1e9; for (const k of [0, .5, 1]) { const x = lastPos.x + ahead.x * k, z = lastPos.z + ahead.z * k; m = Math.min(m, Math.hypot(Math.max(t.x0 - x, 0, x - t.x0 - TILE), Math.max(t.z0 - z, 0, z - t.z0 - TILE))) } return m }
+  const gridIdx = (() => { const n = CELLS + 1, a = []; for (let j = 0; j < CELLS; j++) for (let i = 0; i < CELLS; i++) { const q = j * n + i; a.push(q, q + n, q + 1, q + 1, q + n, q + n + 1) } return new THREE.BufferAttribute(new Uint16Array(a), 1) })()
+  function build(x0, z0) {
+    const n = CELLS + 1, hy = new Float32Array(GRID * GRID), pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), bs = new Float32Array(n * n * 3)
+    for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) hy[j * GRID + i] = H(x0 + (i - 1) * CELL, z0 + (j - 1) * CELL)
+    let y0 = 1e9, y1 = -1e9
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = x0 + i * CELL, z = z0 + j * CELL, o = (j * n + i) * 3, q = (j + 1) * GRID + i + 1, y = hy[q]; pos[o] = x; pos[o + 1] = y; pos[o + 2] = z; y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+      const nx = hy[q - 1] - hy[q + 1], nz = hy[q - GRID] - hy[q + GRID], l = Math.hypot(nx, 2 * CELL, nz); nor[o] = nx / l; nor[o + 1] = 2 * CELL / l; nor[o + 2] = nz / l
+      bs[o] = town(x, z); if (bs[o] < .3 && ctx.areaAt && ctx.areaAt(x, z) === 'farmland') bs[o + 1] = 1
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('aBase', new THREE.BufferAttribute(bs, 3)); g.setIndex(gridIdx)
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + TILE / 2, (y0 + y1) / 2, z0 + TILE / 2), Math.hypot(TILE * .708, (y1 - y0) / 2 + 1))
+    const mat = pool.mat.pop() || tileMaterial(); mat.userData.u.uTile.value.set(x0 - PAD, z0 - PAD, 1 / SPAN, 0)
+    const m = new THREE.Mesh(g, mat); m.receiveShadow = true; m.name = 'ground-tile'; m.visible = false; m.matrixAutoUpdate = false
+    const t = { x0, z0, i: Math.round(x0 / TILE), j: Math.round(z0 / TILE), res: 0, want: 0, hy, mesh: m, age: 0, busy: false, tex: null }; tiles.add(t); return m
+  }
+  const post = t => {
+    const s = spare[t.want].pop(), hi = t.want === HI, job = { i: t.i, j: t.j, res: t.want, hi, furn: !t.furn, hy: t.hy, ra: s?.[0], rb: s?.[1] }
+    t.busy = true; t.sent = t.want
+    if (local) { const q = performance.now(); try { done.push([t, local.paint(job)]) } catch (e) { console.warn('ground tile: ' + (e.stack || e)) } perf.paint = Math.max(perf.paint, performance.now() - q); return true }
+    let w = null; for (const v of workers) if (v.load < 2 && (!w || v.load < w.load)) w = v; if (!w) { t.busy = false; if (s) spare[t.want].push(s); return false }
+    w.load++; jobs.set(++jid, t); w.postMessage({ id: jid, job }, s ? [s[0].buffer, s[1].buffer] : []); return true
+  }
+  const geo = (o, map) => { const g = new THREE.BufferGeometry(); for (const [k, name, n] of map) g.setAttribute(name, new THREE.BufferAttribute(o[k], n)); if (o.i) g.setIndex(new THREE.BufferAttribute(o.i, 1)); return g }
+  const child = (t, key, o, map, mat) => { if (t[key]) { t.mesh.remove(t[key]); t[key].geometry.dispose(); t[key] = null } if (!o) return; const m = new THREE.Mesh(geo(o, map), mat); m.geometry.boundingSphere = t.mesh.geometry.boundingSphere; m.receiveShadow = true; m.matrixAutoUpdate = false; t[key] = m; t.mesh.add(m); return m }
+  function apply(t, o) {
+    t.busy = false; if (!tiles.has(t)) { spare[t.sent].length < 4 && spare[t.sent].push([o.A, o.B]); return }
+    const old = t.tex, u = t.mesh.material.userData.u; t.tex = takeTex(t.sent, o); u.uMaskA.value = t.tex.a; u.uMaskB.value = t.tex.b; giveTex(old); t.res = t.sent; t.mesh.visible = true
+    child(t, 'kerb', o.kerb, [['p', 'position', 3], ['n', 'normal', 3]], t.mesh.material)
+    const d = child(t, 'dec', o.dec, [['p', 'position', 3], ['n', 'normal', 3], ['l', 'aL', 4], ['k', 'aK', 4]], decMat); if (d) d.renderOrder = -5
+    if (!t.furn && o.furn) { const f = child(t, 'furn', o.furn, [['p', 'position', 3], ['n', 'normal', 3], ['c', 'color', 3]], furnMat); f.castShadow = true } t.furn ||= true
+    perf.tiles++
+  }
   let chunks = null
-  if (ctx.makeChunks) chunks = ctx.makeChunks({ size: TILE, radius: 520, build: (x0, z0) => { try { return build(x0, z0) } catch (e) { console.warn('ground tile ' + (e.stack || e)); return null } } })
+  if (ctx.makeChunks) chunks = ctx.makeChunks({ size: TILE, radius: 540, build: (x0, z0) => { try { const q = performance.now(), m = build(x0, z0); perf.build = Math.max(perf.build, performance.now() - q); return m } catch (e) { console.warn('ground tile ' + (e.stack || e)); return null } } })
+  const mgr = { pending: 0, live: new Map(), update() { } }; ctx.managers?.push(mgr) // lets the loader wait for the workers
+  ctx.groundPerf = perf
 
   // ----- coarse near field and far terrain
   function farMaterial(map, far) {
@@ -339,18 +307,28 @@ export async function create(ctx) {
     const m = new THREE.Mesh(grid(F.w, F.h, F.x0, F.z0, sx, sz, (x, z, i, j) => { const e = Math.max(Math.abs(x), Math.abs(z)), t = Math.min(1, Math.max(0, (e - 2950) / 250)); return h[j * F.w + i] - 40 * (1 - t) }, (x, z) => [(x - F.x0) / (F.x1 - F.x0), (z - F.z0) / (F.z1 - F.z0)]), farMaterial(satFar, 1)); m.name = 'ground-far'; m.frustumCulled = false; group.add(m)
   })
 
-  let fr = 0
+  // ?gperf=1 : drive the streaming at 160 km/h without a car and report the worst frame
+  const bench = typeof location !== 'undefined' && /[?&]gperf=/.test(location.search) ? { d: 0, n: 0, t: 0, gap: 0, over: 0, sum: 0, last: 0 } : null
+  let first = true
   return {
     update(dt, p) {
-      if (p) lastPos.copy(p)
-      chunks?.update(lastPos)
-      if (++fr % 8) return
-      let up = null, ud = 1e9
+      const q0 = performance.now(), warm = ctx.warm || (ctx.budget || 0) > 30
+      if (p) lastPos.set(p.x, p.y ?? 0, p.z)
+      const v = ctx.car && ctx.car.active && ctx.car.vel; vel.set(v ? v.x : 0, 0, v ? v.z : 0); const sp = Math.hypot(vel.x, vel.z)
+      ahead.copy(vel).multiplyScalar(sp > 6 ? Math.min(3.2, 240 / sp) : 0)
+      if (bench) { if (!warm) { bench.d += .73; bench.n++ } lastPos.x -= bench.d * .33; lastPos.z += bench.d * .94; ahead.set(-.33 * 140, 0, .94 * 140) }
+      const c = first ? lastPos : new THREE.Vector3(lastPos.x + ahead.x, lastPos.y, lastPos.z + ahead.z); first = false
+      chunks?.update(c)
+      // finished tiles: one upload per frame in play, everything while loading
+      const q1 = performance.now(); if (done.length) { if (warm) while (done.length) apply(...done.pop()); else { let b = 0, bd = 1e9; for (let i = 0; i < done.length; i++) { const e = rectD(done[i][0]); if (e < bd) { bd = e; b = i } } apply(...done.splice(b, 1)[0]) } perf.upload = Math.max(perf.upload, performance.now() - q1) }
+      let left = 0; const need = []
       for (const t of tiles) {
-        if (!t.mesh.parent) { if (++t.age > 4) { const u = t.mesh.material.userData.u; u.uMaskA.value.dispose(); u.uMaskB.value.dispose(); t.mesh.material.dispose(); tiles.delete(t) } continue }
-        const d = rectD(t, lastPos); if ((t.res === LO && d < 45) || (t.res === HI && d > 190)) if (d < ud) { ud = d; up = t }
+        if (!t.mesh.parent) { if (++t.age > 30 && !t.busy) { giveTex(t.tex); for (const k of ['kerb', 'dec', 'furn']) t[k]?.geometry?.dispose(); if (pool.mat.length < 24) pool.mat.push(t.mesh.material); else t.mesh.material.dispose(); tiles.delete(t) } continue }
+        const d = rectD(t); t.want = d < 95 ? HI : d > 170 || !t.res ? LO : t.res
+        if (!t.res || t.res !== t.want) { left++; if (!t.busy) need.push([t.res ? d + 60 : d, t]) }
       }
-      if (up) { up.res = up.res === LO ? HI : LO; const u = up.mesh.material.userData.u, o = [u.uMaskA.value, u.uMaskB.value], t = paint(up.x0, up.z0, up.res); u.uMaskA.value = t[0]; u.uMaskB.value = t[1]; o[0].dispose(); o[1].dispose() }
+      if (need.length) { need.sort((a, b) => a[0] - b[0]); for (const [, t] of need) if (!post(t) || local) break }
+      mgr.pending = left; if (!warm) { const e = performance.now() - q0; perf.frame = Math.max(perf.frame, e); if (bench) { if (bench.last && q0 - bench.last < 400) { bench.gap = Math.max(bench.gap, q0 - bench.last); if (q0 - bench.last > 25) bench.over++ } bench.last = q0; bench.sum += e; if (bench.n % 120 === 0) console.warn(`[ground] frames ${bench.n} dist ${bench.d | 0} m, update mean ${(bench.sum / bench.n).toFixed(2)} ms worst ${perf.frame.toFixed(1)} (build ${perf.build.toFixed(1)}, upload ${perf.upload.toFixed(1)}), worker paint max ${perf.paint.toFixed(0)} ms, frame gap max ${bench.gap.toFixed(1)} ms, >25ms ${bench.over}, tiles ${perf.tiles}`) } }
     }
   }
 }

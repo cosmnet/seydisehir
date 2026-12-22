@@ -41,20 +41,21 @@ function needles(g,R,x,y,a,len,nl,hue,sat,lit,step=2.1,wid=1.5){
       g.beginPath();g.moveTo(x,y);g.quadraticCurveTo(x+Math.cos(na)*l*.6,y+Math.sin(na)*l*.6,x+Math.cos(na-s*.3)*l,y+Math.sin(na-s*.3)*l);g.stroke()}}
   return a
 }
+// cedar spray: rosettes of short bluish needles along drooping side twigs
 function fir(){const[c,g]=canvas(512),R=rnd(11);g.lineCap='round'
-  for(let pass=0;pass<2;pass++){
-    g.strokeStyle='#4a3a2a';g.lineWidth=5;g.beginPath();g.moveTo(256,512);g.lineTo(256,60);g.stroke()
-    const N=17;for(let i=0;i<N;i++){const t=(i+.3*R())/N,y=508-t*470;for(const s of[-1,1]){
-      const L=(235*Math.pow(1-t,.62)*(i<2?.6:1))*(.78+R()*.32),a=-Math.PI/2+s*(1.02-t*.35+R()*.16)
-      const nx=256,ny=y+R()*10
-      needles(g,R,nx,ny,a,L,14,96,15,pass?25:14,2.0,1.7)
-      if(L>90)for(let k=1;k<4;k++){const d=L*k*.25;needles(g,R,nx+Math.cos(a)*d,ny+Math.sin(a)*d,a+(k&1?1:-1)*.62,L*.3,11,100,16,pass?28:15,2.1,1.6)}}}
-    needles(g,R,256,505,-Math.PI/2,480,14,96,16,pass?26:15)}
+  const ros=(x,y,a,r,l)=>{for(let k=0;k<13;k++){const b=a+(k/12-.5)*4.4+(R()-.5)*.35,d=r*(.65+R()*.55);g.lineWidth=1.25+R()*.85;g.strokeStyle=hsl(92+R()*36,15+R()*13,l+R()*14);g.beginPath();g.moveTo(x,y);g.lineTo(x+Math.cos(b)*d,y+Math.sin(b)*d);g.stroke()}}
+  for(let pass=0;pass<3;pass++){const l=[10,18,28][pass]
+    g.strokeStyle='#4b3f33';g.lineWidth=5;g.beginPath();g.moveTo(256,512);g.lineTo(256,50);g.stroke()
+    const N=22;for(let i=0;i<N;i++){const t=(i+.4*R())/N,y=506-t*455;for(const s of[-1,1]){if(R()<[.12,.2,.35][pass])continue
+      const len=228*Math.pow(1-t,.55)*(i<2?.7:1)*(.72+R()*.4);let a=-Math.PI/2+s*(1.12-t*.4+R()*.2),x=256,q=y+R()*10;const bend=s*(.15+R()*.35)
+      for(let d=0;d<len;d+=8.5){a+=bend*8.5/len;x+=Math.cos(a)*8.5;q+=Math.sin(a)*8.5;ros(x+(R()-.5)*5,q+(R()-.5)*5,a,11.5*(1.1-.35*d/len),l+(d/len)*7)
+        if(d>22&&R()<.3){let u=a+(R()<.5?-1:1)*(.6+R()*.4),X=x,Y=q;const m=2+(R()*4|0);for(let k=0;k<m;k++){X+=Math.cos(u)*8;Y+=Math.sin(u)*8;ros(X,Y,u,10,l+4)}}}}}
+    for(let y=500;y>44;y-=9)ros(256+(R()-.5)*6,y,-Math.PI/2,12,l)}
   return toTex(c,g,.4)}
 function pine(){const[c,g]=canvas(512),R=rnd(12);g.lineCap='round'
-  const tuft=(x,y,a,r,l)=>{for(let i=0;i<70;i++){const b=a+(R()+R()-1)*1.9,d=r*(.5+.62*R());g.lineWidth=1.3+R()*.9;g.strokeStyle=hsl(92+R()*24,24+R()*14,l+R()*20);g.beginPath();g.moveTo(x+Math.cos(b)*4,y+Math.sin(b)*4);g.quadraticCurveTo(x+Math.cos(b)*d*.6,y+Math.sin(b)*d*.6+3,x+Math.cos(b)*d,y+Math.sin(b)*d-6);g.stroke()}}
+  const tuft=(x,y,a,r,l)=>{for(let i=0;i<(l>25?34:64);i++){const b=a+(R()+R()-1)*1.9,d=r*(.5+.62*R());g.lineWidth=1.3+R()*.9;g.strokeStyle=hsl(92+R()*24,24+R()*14,l+R()*20);g.beginPath();g.moveTo(x+Math.cos(b)*4,y+Math.sin(b)*4);g.quadraticCurveTo(x+Math.cos(b)*d*.6,y+Math.sin(b)*d*.6+3,x+Math.cos(b)*d,y+Math.sin(b)*d-6);g.stroke()}}
   const P=[];for(let i=0;i<20;i++){const t=i/20;P.push([256+(R()-.5)*330*(.35+t*.75),440-t*330+R()*30])}
-  for(const l of[11,21])for(const p of P){g.strokeStyle='#54412f';g.lineWidth=4;g.beginPath();g.moveTo(256,510);g.quadraticCurveTo(256,p[1]+70,p[0],p[1]);g.stroke();tuft(p[0]+(R()-.5)*22,p[1]+(R()-.5)*22,-Math.PI/2+(p[0]-256)*.004,82,l)}
+  for(const l of[12,20,28])for(const p of P){g.strokeStyle='#54412f';g.lineWidth=4;g.beginPath();g.moveTo(256,510);g.quadraticCurveTo(256,p[1]+70,p[0],p[1]);g.stroke();tuft(p[0]+(R()-.5)*22,p[1]+(R()-.5)*22,-Math.PI/2+(p[0]-256)*.004,82,l)}
   return toTex(c,g,.4)}
 const PL=[[-2.5,.42],[-1.95,.78],[-1.45,.45],[-1.0,.95],[-.5,.5],[0,1.08],[.5,.5],[1.0,.95],[1.45,.45],[1.95,.78],[2.5,.42]]
 function leaf(g,R,x,y,a,r,type,h,s,l){g.save();g.translate(x,y);g.rotate(a);g.scale(1,.72+R()*.28)
@@ -70,7 +71,7 @@ function cluster(seed,type,n,r0,r1,hue,sat,lit){const[c,g]=canvas(512),R=rnd(see
   g.lineCap='round';for(const t of tw){g.strokeStyle='#4d4030';g.lineWidth=3;g.beginPath();g.moveTo(256,508);g.quadraticCurveTo(256,360,t[0],t[1]);g.stroke()}
   for(let i=0;i<n;i++){const f=i/n,a=R()*6.283,t=tw[(R()*tw.length)|0],m=R();let x=lerp(256,t[0],.35+m*.72)+Math.cos(a)*R()*62,y=lerp(360,t[1],.25+m*.8)+Math.sin(a)*R()*62
     const r=r0+R()*(r1-r0);x=Math.min(508-r,Math.max(r+4,x));y=Math.min(500,Math.max(r+4,y))
-    leaf(g,R,x,y,Math.atan2(y-330,x-256)+(R()-.5)*1.9,r,type,hue+R()*16-8,sat+R()*14-7,lit*(.52+.6*f)+R()*9)}
+    leaf(g,R,x,y,Math.atan2(y-330,x-256)+(R()-.5)*1.9,r,type,hue+R()*16-8,sat+R()*14-7,lit*(.6+.5*f)+R()*9+(R()<.12?6:0))}
   return toTex(c,g,.42)}
 const lerp=(a,b,t)=>a+(b-a)*t
 function strand(){const[c,g]=canvas(512),R=rnd(31);g.lineCap='round'
@@ -95,4 +96,4 @@ function birchBark(){return wrapTex(512,(g,S)=>{const R=rnd(61);g.fillStyle='#dc
   g.globalAlpha=.25;for(let i=0;i<500;i++){g.fillStyle=R()<.5?'#f4f1ea':'#b9ae9d';const y=R()*S;W(S,R()*S,y,90,(X,Y)=>g.fillRect(X,Y,30+R()*50,1+R()*4))}
   g.globalAlpha=.85;for(let i=0;i<210;i++){g.fillStyle=R()<.7?'#3b342e':'#6f6257';const w=8+R()*40,h=1.5+R()*3.5;W(S,R()*S,R()*S,60,(X,Y)=>{g.beginPath();g.ellipse(X,Y,w/2,h/2,0,0,7);g.fill()})}
   for(let i=0;i<13;i++){g.fillStyle='#2b2622';const r=10+R()*18;W(S,R()*S,R()*S,70,(X,Y)=>blob(g,rnd(i+70),X,Y,r,1.5,.7))}})}
-export function paintAll(){return{fir:fir(),pine:pine(),plane:cluster(21,'plane',165,25,43,88,31,33),poplar:cluster(22,'tri',330,13,23,92,32,30),fruit:cluster(23,'oval',400,11,20,90,32,32),birch:strand(),sprig:hedgeSprig(),hedge:hedgeTile(),planeBark:planeBark(),birchBark:birchBark()}}
+export function paintAll(){return{fir:fir(),pine:pine(),plane:cluster(21,'plane',250,19,34,86,33,33),poplar:cluster(22,'tri',440,11,20,92,32,31),fruit:cluster(23,'oval',540,10,18,88,33,32),birch:strand(),sprig:hedgeSprig(),hedge:hedgeTile(),planeBark:planeBark(),birchBark:birchBark()}}

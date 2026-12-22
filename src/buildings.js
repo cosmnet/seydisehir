@@ -1,5 +1,7 @@
 import * as THREE from 'three'
 import { facadeMaterial, detailMaterial, farMaterial } from './buildings_mat.js'
+import { Arr, store, release, index, sphere, makeStream, bench } from './buildings_stream.js'
+import { createNight } from './buildings_night.js'
 
 const L = h => { const c = new THREE.Color(h), l = c.r * .3 + c.g * .59 + c.b * .11, k = .7; return [l + (c.r - l) * k, l + (c.g - l) * k, l + (c.b - l) * k] } // slightly desaturated: sun-faded paint
 const APT = [ // wall, accent, parapet
@@ -16,15 +18,15 @@ const hs = (a, b = 0) => { let t = (Math.imul(a | 0, 374761393) + Math.imul(b | 
 const RED = [L('#9c6249'), L('#8d5541'), L('#a6735a'), L('#7f5546')], BRN = [L('#4a3128'), L('#54382c'), L('#3e3432'), L('#5a4a42')], GREY = L('#6d6e70')
 
 // ---------- geometry writers
+const F3 = [3, Float32Array], F4 = [4, Float32Array], N8 = [4, Int8Array], C8 = [4, Uint8Array], q8 = v => Math.sqrt(v < 0 ? 0 : v > 1 ? 1 : v) * 255 // colours: 8 bit, gamma 2
 class Buf {
-  constructor(spec) { this.spec = spec; this.a = {}; for (const k in spec) this.a[k] = []; this.i = []; this.n = 0 }
+  constructor(spec, key) { this.spec = spec; this.key = key; this.s = store(key, () => { const o = { i: new Arr(Uint32Array, 60000) }; for (const k in spec) o[k] = new Arr(spec[k][1], spec[k][0] * 20000); return o }); this.a = this.s; this.i = this.s.i; this.n = 0 }
   mesh(mat) {
-    if (!this.n) return null
-    const g = new THREE.BufferGeometry()
-    for (const k in this.spec) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(this.a[k]), this.spec[k]))
-    g.setIndex(this.n > 65535 ? new THREE.BufferAttribute(new Uint32Array(this.i), 1) : new THREE.BufferAttribute(new Uint16Array(this.i), 1))
-    g.computeBoundingSphere()
-    const m = new THREE.Mesh(g, mat); m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; return m
+    if (!this.n) { release(this.key, this.s); return null }
+    const g = new THREE.BufferGeometry(), sp = this.spec
+    for (const k in sp) g.setAttribute(k, new THREE.BufferAttribute(this.a[k].out(), sp[k][0], sp[k][1] !== Float32Array))
+    g.setIndex(index(this.i, this.n)); sphere(g); release(this.key, this.s)
+    const m = new THREE.Mesh(g, mat); m.castShadow = m.receiveShadow = true; m.userData.sh = 1; m.matrixAutoUpdate = false; return m
   }
 }
 const flip = (a, b, c, n) => { // true when a,b,c winds against n
@@ -33,12 +35,12 @@ const flip = (a, b, c, n) => { // true when a,b,c winds against n
 }
 const nrm = (a, b, c) => { const x1 = b[0] - a[0], y1 = b[1] - a[1], z1 = b[2] - a[2], x2 = c[0] - a[0], y2 = c[1] - a[1], z2 = c[2] - a[2]; const n = [y1 * z2 - z1 * y2, z1 * x2 - x1 * z2, x1 * y2 - y1 * x2]; const l = Math.hypot(...n) || 1; return [n[0] / l, n[1] / l, n[2] / l] }
 class Wall extends Buf {
-  constructor() { super({ position: 3, normal: 3, aB: 4, aI: 4, aC: 3, aA: 3, aS: 1 }) }
+  constructor() { super({ position: F3, normal: N8, aB: F4, aI: F4, aC: C8, aA: C8, aS: [1, Float32Array] }, 'wall'); this.fin = 0; this.cls = 0 }
   poly(pts, n, uvs, bw, ty, gnd, gh, sd, h, c, acc, s) {
     const A = this.a, b = this.n
     for (let k = 0; k < pts.length; k++) {
-      A.position.push(pts[k][0], pts[k][1], pts[k][2]); A.normal.push(n[0], n[1], n[2]); A.aB.push(uvs[k][0], uvs[k][1], bw, ty); A.aI.push(gnd, gh, sd, h)
-      A.aC.push(c[0], c[1], c[2]); A.aA.push(acc[0], acc[1], acc[2]); A.aS.push(s)
+      A.position.push(pts[k][0], pts[k][1], pts[k][2]); A.normal.push(n[0] * 127, n[1] * 127, n[2] * 127, 0); A.aB.push(uvs[k][0], uvs[k][1], bw, ty); A.aI.push(gnd, gh, sd, h)
+      A.aC.push(q8(c[0]), q8(c[1]), q8(c[2]), this.fin); A.aA.push(q8(acc[0]), q8(acc[1]), q8(acc[2]), this.cls); A.aS.push(s)
     }
     const f = flip(pts[0], pts[1], pts[2], n)
     for (let k = 1; k < pts.length - 1; k++) f ? this.i.push(b, b + k + 1, b + k) : this.i.push(b, b + k, b + k + 1)
@@ -47,12 +49,12 @@ class Wall extends Buf {
   up(pts, uvs, ty, c) { let n = nrm(pts[0], pts[1], pts[2]); if (n[1] < 0) n = [-n[0], -n[1], -n[2]]; this.poly(pts, n, uvs, 1, ty, 0, 3, 0, 1, c, c, 0) }
 }
 class Det extends Buf {
-  constructor() { super({ position: 3, normal: 3, aC: 3, aK: 4, aR: 2 }) }
+  constructor() { super({ position: F3, normal: N8, aC: C8, aK: F4, aR: C8 }, 'det'); this.gy = 0 }
   quad(p, n, c, rough = .85, metal = 0, kind = 0, uv = null, s = 0) {
     const A = this.a, b = this.n
     for (let k = 0; k < p.length; k++) {
-      A.position.push(p[k][0], p[k][1], p[k][2]); A.normal.push(n[0], n[1], n[2]); A.aC.push(c[0], c[1], c[2])
-      uv ? A.aK.push(uv[k][0], uv[k][1], kind, s) : A.aK.push(0, 0, kind, s); A.aR.push(rough, metal)
+      A.position.push(p[k][0], p[k][1], p[k][2]); A.normal.push(n[0] * 127, n[1] * 127, n[2] * 127, 0); A.aC.push(q8(c[0]), q8(c[1]), q8(c[2]), 255)
+      uv ? A.aK.push(uv[k][0], uv[k][1], kind, s) : A.aK.push(0, 0, kind, s); A.aR.push(rough * 255, metal * 255, Math.max(0, Math.min(255, (p[k][1] - this.gy) * 6.375)), 0)
     }
     const f = flip(p[0], p[1], p[2], n)
     for (let k = 1; k < p.length - 1; k++) f ? this.i.push(b, b + k + 1, b + k) : this.i.push(b, b + k, b + k + 1)
@@ -112,7 +114,8 @@ export function create(ctx) {
         styles.set(b.id, { wall: w, acc: ac, par: hs(b.id, 5) < .5 ? w : L('#e6e2d8') })
       }
     }
-    const st = styles.get(b.id); st.sd = sd
+    const st = styles.get(b.id), q = hs(b.id, 61), ap = b.k === 'apt' || b.k === 'shop' || b.k === 'public' || b.k === 'school'; st.sd = sd
+    st.cls = ap ? 0 : b.k === 'house' || b.k === 'shed' ? 1 : 2; st.fin = ap ? q < .24 ? 0 : q < .48 ? 1 : q < .64 ? 2 : q < .78 ? 3 : 4 : b.k === 'house' && q > .55 ? 1 : 0 // render, spritz, mosaic, panels, scored
   }
   // ---------- layout shared by facade + detail layers
   const cache = new Map()
@@ -186,9 +189,9 @@ export function create(ctx) {
   const roofTy = b => b.k === 'house' || b.k === 'shed' ? 10 : b.k === 'industrial' ? 11 : hs(b.id, 16) < .22 ? 10 : 11
 
   // ---------- base layer
-  const facMat = facadeMaterial(ctx), detMat = detailMaterial(ctx), farMat = farMaterial()
+  const facMat = facadeMaterial(ctx), detMat = detailMaterial(ctx), farMat = farMaterial(ctx)
   function wallsOf(w, b) {
-    const { edges, st, roof: R, apt } = layout(b), par = R.flat ? .75 : 0, y0 = b.y - .8, y1 = b.y + b.h + par
+    const { edges, st, roof: R, apt } = layout(b), par = R.flat ? .75 : 0, y0 = b.y - .8, y1 = b.y + b.h + par; w.fin = st.fin; w.cls = st.cls
     for (const e of edges) {
       const n = [e.nx, 0, e.nz]; let shopId = 0, left = 0
       for (let j = 0; j < e.n; j++) {
@@ -218,13 +221,24 @@ export function create(ctx) {
   }
   let bad = 0
   const near = (x0, z0, x1, z1) => ctx.nearBuildings(x0, z0, x1, z1).filter(b => b.lm !== 1 && styles.has(b.id))
-  const base = ctx.makeChunks({ size: 160, radius: 1100, build(x0, z0, x1, z1) {
-    const w = new Wall(); for (const b of near(x0, z0, x1, z1)) try { wallsOf(w, b) } catch (e) { if (!bad++) console.warn('building', b.id, e.message) }
+  const base = makeStream(ctx, { name: 'walls', size: 200, radius: 520, shadowR: 125, *job(x0, z0, x1, z1) {
+    const w = new Wall(); for (const b of near(x0, z0, x1, z1)) { try { wallsOf(w, b) } catch (e) { if (!bad++) console.warn('building', b.id, e.message) } yield }
     return w.mesh(facMat)
   } })
 
   // ---------- detail layer
   const WHITE = L('#e4e4e0'), STEEL = L('#9a9c9e'), GAL = L('#85888a'), DARK = L('#34302e'), CLOTH = ['#c9c3b8', '#7d98b8', '#b85a52', '#e6e3da', '#5a6d58', '#d0a24e', '#40506e'].map(L), done = new Set()
+  const CLAY = L('#9a5236'), POTW = L('#d8d4ca'), PLASTIC = ['#e9e8e2', '#7a2f26', '#2f5a45', '#6b4a2f'].map(L), FLOW = ['#d6246e', '#d3272b', '#e9e4da', '#c04fc9', '#e98a1f'].map(L), CANVAS = ['#8e2b25', '#1f5a42', '#274b7a', '#b5672a', '#6d6f70'].map(L)
+  const DISH = Array.from({ length: 10 }, (_, k) => [Math.cos(k * .6283), Math.sin(k * .6283)])
+  function dish(d, x, y, z, r) { const n = [.55, .5, .67], tx = [.773, 0, -.634], bx = [-.317, .862, -.387], ring = DISH.map(([c, s]) => [x + n[0] * .09 + (tx[0] * c + bx[0] * s) * r, y + n[1] * .09 + bx[1] * s * r, z + n[2] * .09 + (tx[2] * c + bx[2] * s) * r]); d.quad(ring, n, L('#c9cac8'), .5, .1); const W = { x, z, tx: .773, tz: -.634, nx: .634, nz: .773 }; d.box(W, -.012, .012, y - .05, y - .02, 0, r * 1.1, GAL, 'flrt', .5, .4); d.box(W, -.04, .04, y - .06, y + .02, r * 1.05, r * 1.2, WHITE, 'flrt', .5) }
+  const POT = [[0, 0], [1.4, 0], [1.4, 1], [0, 1]]
+  function life(d, F, id, u0, u1, y, dep, rail, glazed) {
+    const h = i => hs(id, 500 + i), fl = FLOW[Math.floor(h(0) * 5)]
+    if (h(1) < (glazed ? .16 : .52)) { const n = 1 + Math.floor(h(2) * 3.4), o = glazed ? .16 : 0; for (let i = 0; i < n; i++) { const u = u0 + .2 + i * .82 + h(3) * .3; if (u + .7 > u1) break; const y1 = y + (glazed ? .62 : 1.03), hang = h(20 + i) < .3; d.box(F, u, u + .6, y1, y1 + .16, dep - .14 + o, dep + .06 + o, h(4) < .6 ? CLAY : POTW, 'flrtb', .8); d.pane(F, u - .08, u + .68, y1 + (hang ? -.42 : .1), y1 + .5 + h(30 + i) * .25, dep + .07 + o, fl, 6, POT, h(6 + i)); d.pane(F, u - .02, u + .62, y1 + .1, y1 + .6, dep - .06 + o, fl, 6, POT, h(9 + i)) } }
+    if (glazed) return
+    if (h(12) < .5 && u1 - u0 > 1.8) { const c = PLASTIC[Math.floor(h(13) * 4)], u = u0 + .3 + h(14) * (u1 - u0 - 1.5), z = .35; d.box(F, u, u + .45, y + .42, y + .47, z, z + .45, c, 'flrt', .5); d.box(F, u, u + .05, y + .47, y + .95, z, z + .45, c, 'flrtk', .5); d.box(F, u + .65, u + 1.15, y + .68, y + .72, z, z + .5, WHITE, 'flrt', .5); if (rail) { d.box(F, u + .02, u + .43, y, y + .42, z + .4, z + .44, c, 'f', .5); d.box(F, u + .86, u + .94, y, y + .68, z + .2, z + .28, DARK, 'flr', .5) } }
+    if (h(15) < .24) { const P = (u, yy, dd) => [F.x + F.tx * u + F.nx * dd, yy, F.z + F.tz * u + F.nz * dd], c = CANVAS[Math.floor(h(16) * 5)], w = u1 - u0, ds = dep + .45, yb = y + 1.92 + h(17) * .25, sl = Math.hypot(ds, 2.72 - (yb - y)), nn = [F.nx * (2.72 + y - yb) / sl, ds / sl, F.nz * (2.72 + y - yb) / sl]; d.quad([P(u0, y + 2.74, .04), P(u1, y + 2.74, .04), P(u1, yb, ds), P(u0, yb, ds)], nn, c, .95, 0, 7, [[0, 0], [w, 0], [w, 1], [0, 1]], .5); d.pane(F, u0, u1, yb - .2, yb, ds, c, 7, [[0, 0], [w, 0], [w, 1], [0, 1]], .5, .95) }
+  }
   function balconies(d, b, e, st, apt) {
     const F = { x: e.a[0], z: e.a[1], tx: e.tx, tz: e.tz, nx: e.nx, nz: e.nz }, dep = apt ? 1.3 : 1.1
     for (let j = 0; j < e.n;) {
@@ -232,7 +246,7 @@ export function create(ctx) {
       const u0 = j * e.bw + .06, u1 = k * e.bw - .06, slab = L('#cfcabf'), pc = st.par
       for (let f = 1; f < b.f; f++) {
         const y = b.y + b.gh + (f - 1) * 3, s = hs(b.id * 29 + e.i * 7 + j, f), glazed = s < (apt ? .64 : .2), rail = !glazed && s > .86
-        d.box(F, u0, u1, y - .16, y + .02, 0, dep, slab, 'flrtb')
+        d.box(F, u0, u1, y - .18, y + .02, 0, dep, slab, 'flrtb'); d.box(F, u0 - .03, u1 + .03, y - .05, y + .02, dep - .02, dep + .04, slab, 'flrb')
         if (rail) { const w = u1 - u0; d.pane(F, u0, u1, y, y + 1, dep - .03, DARK, 4, [[0, 0], [w, 0], [w, 1], [0, 1]], s, .5, .3); d.box(F, u0, u1, y + .98, y + 1.03, dep - .06, dep, DARK, 'fktb', .5, .3) }
         else { d.box(F, u0, u1, y + .02, y + 1.0, dep - .12, dep, pc, 'fkt'); d.box(F, u0, u0 + .1, y + .02, y + 1.0, 0, dep - .12, pc, 'lrt'); d.box(F, u1 - .1, u1, y + .02, y + 1.0, 0, dep - .12, pc, 'lrt') }
         if (!rail) d.box(F, u0 - .02, u1 + .02, y + 1.0, y + 1.05, dep - .16, dep + .03, WHITE, 'ftb', .6)
@@ -244,9 +258,11 @@ export function create(ctx) {
             d.quad([P(y2, 0), P(y2, dep - .06), P(y3, dep - .06), P(y3, 0)], [F.tx * sg, 0, F.tz * sg], fc, .4, 0, 1, [[0, 0], [2, 0], [2, 1], [0, 1]], s)
           }
         } else if (s > .74) { // laundry over the parapet
-          let u = u0 + .3; for (let q = 0; q < 5 && u < u1 - .7; q++) { const wd = .35 + .4 * hs(b.id + f, q + j), cl = CLOTH[Math.floor(hs(b.id + f * 3, q) * 7)], hh = .4 + .4 * hs(q, f); d.pane(F, u, u + wd, y + 1.5 - hh, y + 1.5, dep + .1, cl, 0, null, s, .95); u += wd + .06 }
+          let u = u0 + .3; for (let q = 0; q < 5 && u < u1 - .7; q++) { const wd = .35 + .4 * hs(b.id + f, q + j), cl = CLOTH[Math.floor(hs(b.id + f * 3, q) * 7)], hh = .4 + .4 * hs(q, f); d.pane(F, u, u + wd, y + 1.5 - hh, y + 1.5, dep + .1, cl, 9, null, s, .95); u += wd + .06 }
           d.box(F, u0 + .2, u1 - .2, y + 1.5, y + 1.515, dep + .09, dep + .105, STEEL, 'ft', .4, .5)
         }
+        life(d, F, b.id * 41 + e.i * 53 + j * 7 + f * 977, u0, u1, y, dep, rail, glazed)
+        if (hs(b.id + j * 5, f + 320) < .15) { const uu = hs(b.id + j, f + 330) < .5 ? u0 + .35 : u1 - .35, dd = dep + .22; dish(d, F.x + F.tx * uu + F.nx * dd, y + 1.0 + (glazed ? -.35 : .45), F.z + F.tz * uu + F.nz * dd, .4) }
         if (glazed || s < .8) { // satellite dish / AC on some
           if (hs(b.id + j * 3, f + 300) < .16) d.box(F, u0 + .3, u0 + 1.1, y + .15, y + .72, dep, dep + .3, WHITE, 'flrtb', .5)
         }
@@ -255,16 +271,17 @@ export function create(ctx) {
       j = k
     }
   }
-  function detailOf(d, b) {
-    const { edges, st, apt, roof: R } = layout(b)
+  const STONE = L('#a8a49b')
+  function* detailOf(d, b) {
+    const { edges, st, apt, roof: R } = layout(b); d.gy = b.y
     for (const e of edges) {
       if (e.party) continue
       const F = { x: e.a[0], z: e.a[1], tx: e.tx, tz: e.tz, nx: e.nx, nz: e.nz }
-      if (b.f > 1 && (apt || b.k === 'house')) balconies(d, b, e, st, apt)
+      if (b.f > 1 && (apt || b.k === 'house')) { balconies(d, b, e, st, apt); yield }
       if (b.k !== 'industrial' && b.k !== 'shed') for (let j = 0; j < e.n; j++) for (let f = 0; f < b.f; f++) {
         const t = f ? e.up[j] : e.gnd[j]; if (t !== 1) continue
         const y = b.y + (f ? b.gh + (f - 1) * 3 : 0), m = (j + .5) * e.bw, hw = Math.min(.62 + .24 * .5, e.bw * .4) + .1
-        d.box(F, m - hw, m + hw, y + .88, y + .95, 0, .09, L('#d6d2c8'), 'flrtb', .7)
+        d.box(F, m - hw, m + hw, y + .87, y + .95, 0, .13, STONE, 'flrtb', .6)
         const a = hs(b.id * 11 + e.i, j * 19 + f)
         if (f > 0 && a < .13) { // split AC condenser
           const u = m + hw + .02, uu = Math.min(u, e.len - .85); d.box(F, uu, uu + .8, y + .3, y + .86, .1, .4, WHITE, 'lrtb', .5)
@@ -272,11 +289,13 @@ export function create(ctx) {
         } else if (f === 0 && b.k === 'house' && a < .5) d.pane(F, m - hw + .1, m + hw - .1, y + .95, y + 2.38, .1, DARK, 4, [[0, 0], [1.4, 0], [1.4, 1], [0, 1]], a, .6, .3)
       }
       if (e.shop) { // canopy lip over shopfronts
-        d.box(F, 0, e.len, b.y + 4.02, b.y + 4.16, 0, .22, L('#b5b2aa'), 'flrtb', .8)
+        d.box(F, 0, e.len, b.y + 4.02, b.y + 4.16, 0, .34, L('#b5b2aa'), 'flrtb', .8); d.box(F, 0, e.len, b.y - .4, b.y + .11, 0, .36, STONE, 'flrt', .6)
         for (let u = 0; u <= e.len + .01; u += e.len / Math.max(1, Math.round(e.len / 6.2))) d.box(F, Math.max(0, u - .2), Math.min(e.len, u + .2), b.y - .3, b.y + 3.06, 0, .06, st.acc, 'flr', .7)
       }
+      if (apt && b.f > 2 && e.len > 5) { d.box(F, 0, e.len, b.y + b.h - .22, b.y + b.h, 0, .16, st.par, 'flrb', .8); if (st.fin !== 3) d.box(F, 0, e.len, b.y + b.gh - .1, b.y + b.gh + .1, 0, .07, st.par, 'flrtb', .8) }
       if (e.len > 5) d.box(F, .12, .22, b.y + (e.shop ? 4.1 : .1), b.y + b.h, .02, .12, hs(b.id, 23) < .5 ? GAL : WHITE, 'flr', .5, .2)
     }
+    yield
     // roof furniture
     const yF = b.y + b.h + .05
     const at = (u, v) => ({ x: R.cx + R.ux * u + R.vx * v, z: R.cz + R.uz * u + R.vz * v, y: R.flat ? yF : roofY(b, R, u, v) })
@@ -298,10 +317,11 @@ export function create(ctx) {
     }
     const nD = apt ? 1 + Math.floor(hs(b.id, 28) * 4) : b.k === 'house' ? 1 : 0
     for (let i = 0; i < nD; i++) {
-      const q = at((hs(b.id, 140 + i) * 2 - 1) * hu, (hs(b.id, 150 + i) * 2 - 1) * hv), y = q.y + .75, c = [q.x, y, q.z], n = [.55, .5, .67], N = 9, tx = [.773, 0, -.634], bx = [-.317, .862, -.387]
-      const ring = []; for (let k = 0; k < N; k++) { const a = k / N * 6.2832, r = .42; ring.push([c[0] + n[0] * .09 + (tx[0] * Math.cos(a) + bx[0] * Math.sin(a)) * r, c[1] + n[1] * .09 + bx[1] * Math.sin(a) * r, c[2] + n[2] * .09 + (tx[2] * Math.cos(a) + bx[2] * Math.sin(a)) * r]) }
-      d.quad(ring, n, L('#c9cac8'), .5, .1); d.box({ x: q.x, z: q.z, tx: 1, tz: 0, nx: 0, nz: 1 }, -.025, .025, q.y - .3, y, -.025, .025, GAL, 'fklr', .5, .5)
+      const q = at((hs(b.id, 140 + i) * 2 - 1) * hu, (hs(b.id, 150 + i) * 2 - 1) * hv), y = q.y + .75; dish(d, q.x, y, q.z, .46); d.box({ x: q.x, z: q.z, tx: 1, tz: 0, nx: 0, nz: 1 }, -.025, .025, q.y - .3, y, -.025, .025, GAL, 'fklr', .5, .5)
     }
+    const nA = apt ? 1 + Math.floor(hs(b.id, 33) * 3) : b.k === 'house' && hs(b.id, 33) < .35 ? 1 : 0
+    for (let i = 0; i < nA; i++) { const q = at((hs(b.id, 160 + i) * 2 - 1) * hu, (hs(b.id, 170 + i) - .5) * hv), hh = 2 + hs(b.id, 180 + i) * 1.6, F = { x: q.x, z: q.z, tx: .8, tz: .6, nx: -.6, nz: .8 }; d.box(F, -.02, .02, q.y - .4, q.y + hh, -.02, .02, GAL, 'fklr', .5, .5); d.box(F, -.015, .015, q.y + hh - .2, q.y + hh - .17, -.7, .7, GAL, 'lrtb', .5, .5); for (let k = 0; k < 6; k++) d.box(F, -.42 + k * .04, .42 - k * .04, q.y + hh - .19, q.y + hh - .175, -.62 + k * .24, -.605 + k * .24, GAL, 'fkt', .5, .5) }
+    if (apt && b.f >= 5 && R.hu > 4 && R.hv > 4) { const q = at((hs(b.id, 34) - .5) * R.hu * .8, 0), F = { x: q.x, z: q.z, tx: R.ux, tz: R.uz, nx: R.uz, nz: -R.ux }, hh = R.flat ? 2.5 : 1.3; d.box(F, -1.5, 1.5, q.y - 1.2, q.y + hh, -1.35, 1.35, st.wall, 'fklr', .9); d.box(F, -1.7, 1.7, q.y + hh, q.y + hh + .14, -1.55, 1.55, STONE, 'fklrtb', .9); d.box(F, .3, 1.1, q.y + hh - 1, q.y + hh - .3, 1.35, 1.37, DARK, 'f', .4, .4) }
     if (apt && !R.flat && b.f >= 5 && hs(b.id, 29) < .5 && R.hv > 5) { // glazed roof terrace
       const sg = hs(b.id, 30) < .5 ? 1 : -1, w = Math.min(4, R.hu * .45), v = sg * (R.hv - 1.4), q = at((hs(b.id, 31) - .5) * R.hu * .6, v), F = { x: q.x, z: q.z, tx: R.ux, tz: R.uz, nx: R.vx * sg, nz: R.vz * sg }, y = b.y + b.h + .2
       d.box(F, -w, w, y, y + .95, -3, 0, st.wall, 'flr'); d.box(F, -w - .3, w + .3, y + 2.6, y + 2.78, -5, .5, roofCol(b), 'fklrtb', .6)
@@ -329,15 +349,15 @@ export function create(ctx) {
     for (const u of [gm - gw - .15, gm + gw + .15]) d.box(G, u - .15, u + .15, g - .3, g + 2, -.16, .16, c, 'fklrt')
     done.add(b.id)
   }
-  const detail = ctx.makeChunks({ size: 96, radius: 260, build(x0, z0, x1, z1) {
-    const d = new Det(); for (const b of near(x0, z0, x1, z1)) try { detailOf(d, b) } catch (e) { if (!bad++) console.warn('bdetail', b.id, e.message) }
+  const detail = makeStream(ctx, { name: 'detail', size: 115, radius: 190, shadowR: 38, *job(x0, z0, x1, z1) {
+    const d = new Det(); for (const b of near(x0, z0, x1, z1)) { try { yield* detailOf(d, b) } catch (e) { if (!bad++) console.warn('bdetail', b.id, e.message) } yield }
     return d.mesh(detMat)
   } })
 
   // ---------- far layer: whole city, one draw call, slightly inset so near walls hide it
   {
-    const f = new Buf({ position: 3, normal: 3, color: 3, aU: 2 })
-    const put = (pts, n, c, uv) => { const b = f.n; pts.forEach((p, k) => { f.a.position.push(...p); f.a.normal.push(...n); f.a.color.push(...c); uv ? f.a.aU.push(uv[k][0], uv[k][1]) : f.a.aU.push(0, -99) }); const fl = flip(pts[0], pts[1], pts[2], n); for (let k = 1; k < pts.length - 1; k++) fl ? f.i.push(b, b + k + 1, b + k) : f.i.push(b, b + k, b + k + 1); f.n += pts.length }
+    const f = new Buf({ position: F3, normal: N8, color: F3, aU: [2, Float32Array] }, 'far')
+    const put = (pts, n, c, uv) => { const b = f.n; pts.forEach((p, k) => { f.a.position.push(...p); f.a.normal.push(n[0] * 127, n[1] * 127, n[2] * 127, 0); f.a.color.push(...c); uv ? f.a.aU.push(uv[k][0], uv[k][1]) : f.a.aU.push(0, -99) }); const fl = flip(pts[0], pts[1], pts[2], n); for (let k = 1; k < pts.length - 1; k++) fl ? f.i.push(b, b + k + 1, b + k) : f.i.push(b, b + k, b + k + 1); f.n += pts.length }
     for (const b of B) try {
       const st = styles.get(b.id), P = inset(b.p, .4), y0 = b.y - 1, y1 = b.y + b.h - .12, c = st.wall.map(v => v * .9)
       for (let i = 0; i < P.length; i++) { const a = P[i], q = P[(i + 1) % P.length], dx = q[0] - a[0], dz = q[1] - a[1], l = Math.hypot(dx, dz); if (l < .1) continue; put([[a[0], y0, a[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [a[0], y1, a[1]]], [dz / l, 0, -dx / l], c, [[0, -1], [l, -1], [l, b.h], [0, b.h]]) }
@@ -346,7 +366,9 @@ export function create(ctx) {
       if (R.flat) for (const t of tri(P)) put(t.map(k => [P[k][0], y1, P[k][1]]), [0, 1, 0], L('#8d8a84'))
       else hip(R, y1, .4, (pts, uv, g, n) => { let m = g ? n : nrm(pts[0], pts[1], pts[2]); if (!g && m[1] < 0) m = m.map(v => -v); put(pts, m, g ? c : rc) })
     } catch (e) { if (!bad++) console.warn('bfar', b.id, e.message) }
-    const m = f.mesh(farMat); if (m) { m.castShadow = false; m.frustumCulled = false; m.name = 'city-far'; scene.add(m) }
+    const m = f.mesh(farMat); if (m) { m.castShadow = false; m.userData.sh = 0; m.frustumCulled = false; m.name = 'city-far'; scene.add(m) }
   }
-  return { update(dt, pos) { if (!pos) return; base.update(pos); detail.update(pos) } }
+  let night = null; try { night = createNight(ctx) } catch (e) { console.warn('night city', e.stack || e) }
+  let benched = typeof location === 'undefined' || !/bldbench/.test(location.search)
+  return { update(dt, pos) { if (!pos) return; base.update(pos); detail.update(pos); night?.update(dt, pos); if (!benched && !ctx.warm) { benched = true; bench(ctx, pos) } } }
 }
