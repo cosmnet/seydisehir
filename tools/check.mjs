@@ -1,0 +1,9 @@
+import p from 'puppeteer-core'
+const [,,url,out]=process.argv;const b=await p.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:'new',args:['--use-angle=metal','--enable-gpu','--ignore-gpu-blocklist'],defaultViewport:{width:1280,height:720}})
+const pg=await b.newPage(),log=new Set();pg.on('console',m=>m.type()==='error'&&log.add(m.text().slice(0,300)));pg.on('pageerror',e=>log.add('PAGEERROR '+String(e).slice(0,300)));pg.on('requestfailed',r=>log.add('REQ '+r.url()))
+await pg.goto(url);await pg.waitForFunction('window.__ready===true',{timeout:45000});await pg.click('#go')
+console.log('door',await pg.evaluate(()=>{const c=__g.ctx,ok=(x,z)=>{const q={x,z};c.collide(q,.36);return Math.hypot(q.x-x,q.z-z)<.12},S=.35,seen=new Set,st=[[-49.5+1,650.4+1]];const key=(x,z)=>Math.round(x/S)+'_'+Math.round(z/S);while(st.length&&seen.size<60000){const[x,z]=st.pop(),k=key(x,z);if(seen.has(k)||!ok(x,z))continue;seen.add(k);if(Math.hypot(x+49.5,z-650.4)>34)return'reachable from outside, cells '+seen.size;st.push([x+S,z],[x-S,z],[x,z+S],[x,z-S])}return'CLOSED '+seen.size}))
+// real key walking: random headings, count frames where the player is inside a solid building
+await pg.evaluate(()=>{window.__in=0;window.__fr=0;const f=()=>{const P=__g.P,b=__g.ctx.buildingAt(P.x,P.z);__fr++;if(b&&!b.noCollide)__in++;requestAnimationFrame(f)};f()})
+await pg.keyboard.down('ShiftLeft');await pg.keyboard.down('KeyW');for(let i=0;i<14;i++){await pg.evaluate(i=>{const g=__g,t=[[-20,-40],[30,-60],[60,120],[-180,330],[290,370],[-60,560],[10,280]][i%7];if(i%2==0){g.teleport(t[0],t[1],'x')}g.P.yaw=i*1.7},i);await new Promise(r=>setTimeout(r,1300))}
+await pg.keyboard.up('KeyW');console.log('inside frames',await pg.evaluate('__in+"/"+__fr'),'fps',await pg.evaluate('window.__fps'));if(out)await pg.screenshot({path:out,type:'jpeg'});console.log([...log].join('\n')||'no errors');await b.close()

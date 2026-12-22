@@ -1,0 +1,7 @@
+node_modules
+dist
+.claude
+CONTRACT.md
+.DS_Store
+data/*
+!data/*.py
